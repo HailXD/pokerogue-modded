@@ -168,7 +168,7 @@ import type { TurnMove } from "#types/turn-move";
 import type { AbstractConstructor } from "#types/type-helpers";
 import { BattleInfo } from "#ui/battle-info";
 import { EnemyBattleInfo } from "#ui/enemy-battle-info";
-import { bindModTap, openPokemonSpeciesPicker } from "#ui/inline-mod";
+import { bindModTap, openPokemonQuickMod } from "#ui/inline-mod";
 import type { PartyOption } from "#ui/party-ui-handler";
 import { PartyUiHandler } from "#ui/party-ui-handler";
 import { PlayerBattleInfo } from "#ui/player-battle-info";
@@ -558,7 +558,7 @@ export abstract class Pokemon extends Phaser.GameObjects.Container {
 
     bindModTap(sprite, pos => {
       if (this.isOnField() && this.visible && globalScene.currentBattle && globalScene.ui.mode === UiMode.COMMAND) {
-        openPokemonSpeciesPicker(this, pos);
+        openPokemonQuickMod(this, pos);
       }
     });
 

@@ -6,11 +6,13 @@ import { getLevelTotalExp } from "#data/exp";
 import { Gender } from "#data/gender";
 import { getNatureName } from "#data/nature";
 import { getPokeballName } from "#data/pokeball";
+import { getTerrainName, TerrainType } from "#data/terrain";
 import { AbilityAttr } from "#enums/ability-attr";
 import { AbilityId } from "#enums/ability-id";
 import { BiomeId } from "#enums/biome-id";
 import { Button } from "#enums/buttons";
 import { DexAttr } from "#enums/dex-attr";
+import { ModifierTier } from "#enums/modifier-tier";
 import { MoveId } from "#enums/move-id";
 import { Nature } from "#enums/nature";
 import { Passive } from "#enums/passive";
@@ -22,34 +24,30 @@ import type { ValidStatusEffect } from "#enums/status-effect";
 import { StatusEffect } from "#enums/status-effect";
 import { TextStyle } from "#enums/text-style";
 import { UiMode } from "#enums/ui-mode";
+import { WeatherType } from "#enums/weather-type";
 import type { EnemyPokemon, Pokemon } from "#field/pokemon";
-import type { ModifierType } from "#modifiers/modifier-type";
+import { getLuckString, getPartyLuckValue, type ModifierType, setPartyLuckValue } from "#modifiers/modifier-type";
 import { PokemonMove } from "#moves/pokemon-move";
 import type { Variant } from "#sprites/variant";
 import { achvs } from "#system/achv";
 import type { StarterSpeciesId } from "#types/starter-species-id";
 import type { EnemyBattleInfo } from "#ui/enemy-battle-info";
 import type { ModifierSelectUiHandler } from "#ui/modifier-select-ui-handler";
-import { addTextInputObject, addTextObject, getModifierTierTextTint, getTextColor } from "#ui/text";
-import { addWindow, WindowVariant } from "#ui/ui-theme";
 import { getBiomeName, getShinyDescriptor } from "#utils/common";
 import { getEnumValues } from "#utils/enums";
 import { getPokemonTypeLocaleKey } from "#utils/i18n";
-import { toTitleCase } from "#utils/strings";
+import { toCamelCase, toTitleCase } from "#utils/strings";
 import i18next from "i18next";
 import Phaser from "phaser";
-import type InputText from "phaser4-rex-plugins/plugins/inputtext";
 
-// CONSTANTS
-const SCREEN_PADDING = 3;
-const FIELD_HEIGHT = 18;
-const CONTROL_WIDTH = 19;
-const NUMBER_WIDTH = 66;
-const NAME_WIDTH = 110;
-const FIELD_GAP = 2;
-const ITEM_SEARCH_WIDTH = 156;
-const ITEM_ROW_HEIGHT = 15;
-const ITEM_ROWS = 5;
+const VIEWPORT_MARGIN = 8;
+const PANEL_GAP = 5;
+const MOBILE_BREAKPOINT = 560;
+const HOVER_OPEN_DELAY = 95;
+const HOVER_CLOSE_DELAY = 150;
+const RENDER_CHUNK_SIZE = 100;
+const AUTO_SEARCH_THRESHOLD = 10;
+const TEXT_HIT_PAD = 10;
 const MAX_IV = 31;
 const MAX_LEVEL = 100000;
 const CLASSIC_LAST_WAVE = 200;
@@ -60,6 +58,8 @@ const MIN_STAGE = -6;
 const MAX_PP_UP = 3;
 const MAX_FRIENDSHIP = 255;
 const MAX_SAFE_COUNT = 999999999;
+const ROOT_ID = "modMenuRoot";
+
 const STATUS_CYCLE: readonly StatusEffect[] = [
   StatusEffect.NONE,
   StatusEffect.PARALYSIS,
@@ -69,6 +69,7 @@ const STATUS_CYCLE: readonly StatusEffect[] = [
   StatusEffect.POISON,
   StatusEffect.TOXIC,
 ];
+
 const TERA_TYPES: readonly PokemonType[] = [
   PokemonType.NORMAL,
   PokemonType.FIRE,
@@ -91,6 +92,19 @@ const TERA_TYPES: readonly PokemonType[] = [
   PokemonType.STELLAR,
 ];
 
+const SHINY_OPTIONS: readonly { label: string; shiny: boolean; variant: Variant }[] = [
+  { label: "Normal", shiny: false, variant: 0 },
+  { label: "* Tier 1 Shiny", shiny: true, variant: 0 },
+  { label: "** Tier 2 Rare", shiny: true, variant: 1 },
+  { label: "*** Tier 3 Epic", shiny: true, variant: 2 },
+];
+
+const $ = <E extends Element = HTMLElement>(sel: string, parent: ParentNode = document): E | null =>
+  parent.querySelector<E>(sel);
+
+const $$ = <E extends Element = HTMLElement>(sel: string, parent: ParentNode = document): E[] =>
+  Array.from(parent.querySelectorAll<E>(sel));
+
 export interface InlinePoint {
   x: number;
   y: number;
@@ -98,44 +112,145 @@ export interface InlinePoint {
 
 export interface InlineStepChip {
   label: string;
-  delta?: number;
-  setValue?: number;
-  action?: () => number | undefined;
+  delta?: number | undefined;
+  setValue?: number | undefined;
+  action?: (() => number | undefined) | undefined;
 }
 
 export interface InlineNumberConfig {
   pos: InlinePoint;
   title: string;
-  value: number;
-  min?: number;
-  max?: number;
-  steps?: InlineStepChip[];
+  value: number | (() => number);
+  min?: number | undefined;
+  max?: number | undefined;
+  steps?: InlineStepChip[] | undefined;
+  liveSteps?: boolean | undefined;
   onChange: (value: number) => void;
 }
 
 export interface InlineTextConfig {
   pos: InlinePoint;
   title: string;
-  value: string;
-  maxLength?: number;
-  onReset?: () => string;
+  value: string | (() => string);
+  maxLength?: number | undefined;
+  onReset?: (() => string) | undefined;
   onChange: (value: string) => void;
 }
 
+export type InlineSubmenuSpec =
+  | { kind: "menu"; config: Omit<InlineMenuConfig, "pos"> }
+  | { kind: "number"; config: Omit<InlineNumberConfig, "pos"> }
+  | { kind: "text"; config: Omit<InlineTextConfig, "pos"> };
+
 export interface InlineMenuItem {
   label: string | (() => string);
-  rightText?: string | (() => string);
-  style?: TextStyle | (() => TextStyle);
-  searchKey?: string;
-  onSelect: (pos: InlinePoint) => void;
+  rightText?: string | (() => string) | undefined;
+  style?: TextStyle | (() => TextStyle) | undefined;
+  tone?: "gold" | "green" | "pink" | "blue" | "purple" | undefined;
+  searchKey?: string | undefined;
+  keepOpen?: boolean | undefined;
+  children?: InlineMenuItem[] | (() => InlineMenuItem[]) | undefined;
+  submenu?: (() => InlineSubmenuSpec | null) | undefined;
+  onSelect?: ((pos: InlinePoint) => void) | undefined;
 }
 
 export interface InlineMenuConfig {
   pos: InlinePoint;
-  title?: string;
-  searchable?: boolean;
-  width?: number;
+  title?: string | undefined;
+  searchable?: boolean | undefined;
+  keepOpen?: boolean | undefined;
+  width?: number | undefined;
   items: InlineMenuItem[];
+}
+
+interface PanelLevel {
+  el: HTMLDivElement;
+  anchorRow: HTMLElement | null;
+  refresh: () => void;
+  stepKey?: ((delta: number) => void) | undefined;
+  commitKey?: (() => void) | undefined;
+  expandKey?: (() => void) | undefined;
+}
+
+function styleToToneClass(
+  style?: TextStyle,
+  explicitTone?: InlineMenuItem["tone"],
+): string {
+  if (explicitTone) {
+    return `mm-tone-${explicitTone}`;
+  }
+  switch (style) {
+    case TextStyle.SUMMARY_GOLD:
+    case TextStyle.MONEY:
+      return "mm-tone-gold";
+    case TextStyle.SUMMARY_GREEN:
+      return "mm-tone-green";
+    case TextStyle.SUMMARY_PINK:
+    case TextStyle.PARTY_RED:
+      return "mm-tone-pink";
+    case TextStyle.SUMMARY_BLUE:
+    case TextStyle.SETTINGS_VALUE:
+      return "mm-tone-blue";
+    default:
+      return "";
+  }
+}
+
+function tierToTone(tier?: ModifierTier): InlineMenuItem["tone"] {
+  switch (tier) {
+    case ModifierTier.GREAT:
+      return "blue";
+    case ModifierTier.ULTRA:
+    case ModifierTier.LUXURY:
+      return "gold";
+    case ModifierTier.ROGUE:
+      return "pink";
+    case ModifierTier.MASTER:
+      return "purple";
+    default:
+      return undefined;
+  }
+}
+
+function resolveLabel(item: InlineMenuItem): string {
+  return typeof item.label === "function" ? item.label() : item.label;
+}
+
+function resolveRight(item: InlineMenuItem): string {
+  if (item.rightText === undefined) {
+    return "";
+  }
+  return typeof item.rightText === "function" ? item.rightText() : item.rightText;
+}
+
+function resolveStyle(item: InlineMenuItem): TextStyle | undefined {
+  return typeof item.style === "function" ? item.style() : item.style;
+}
+
+function resolveSubmenu(item: InlineMenuItem): InlineSubmenuSpec | null {
+  if (item.submenu) {
+    return item.submenu();
+  }
+  if (item.children) {
+    const items = typeof item.children === "function" ? item.children() : item.children;
+    if (!items.length) {
+      return null;
+    }
+    return {
+      kind: "menu",
+      config: {
+        title: resolveLabel(item),
+        searchable: items.length > AUTO_SEARCH_THRESHOLD,
+        keepOpen: true,
+        items,
+      },
+    };
+  }
+  return null;
+}
+
+function hasSubmenu(item: InlineMenuItem): boolean {
+  return Boolean(item.submenu || item.children);
 }
 
 export function getScaledPointer(pointer?: Phaser.Input.Pointer): InlinePoint {
@@ -176,12 +291,12 @@ export function bindTextTap(
   handler: (pos: InlinePoint, pointer: Phaser.Input.Pointer) => void,
 ): Phaser.GameObjects.Text {
   const refreshHitArea = () => {
-    const w = Math.max(textObj.width, 48);
-    const h = Math.max(textObj.height, 48);
-    if (textObj.input) {
-      (textObj.input.hitArea as Phaser.Geom.Rectangle).setTo(0, 0, w, h);
+    const w = Math.max(textObj.width, 16) + TEXT_HIT_PAD * 2;
+    const h = Math.max(textObj.height, 16) + TEXT_HIT_PAD * 2;
+    if (textObj.input?.hitArea instanceof Phaser.Geom.Rectangle) {
+      textObj.input.hitArea.setTo(-TEXT_HIT_PAD, -TEXT_HIT_PAD, w, h);
     } else {
-      textObj.setInteractive(new Phaser.Geom.Rectangle(0, 0, w, h), Phaser.Geom.Rectangle.Contains);
+      textObj.setInteractive(new Phaser.Geom.Rectangle(-TEXT_HIT_PAD, -TEXT_HIT_PAD, w, h), Phaser.Geom.Rectangle.Contains);
     }
   };
   refreshHitArea();
@@ -198,86 +313,146 @@ export function bindTextTap(
 }
 
 class InlineModManager {
-  private sceneRef: unknown = null;
-  private root: Phaser.GameObjects.Container | null = null;
-  private panel: Phaser.GameObjects.Container | null = null;
-  private activeInput: InputText | null = null;
-  private commitFn: ((value: string) => void) | null = null;
-  private step: ((delta: number) => void) | null = null;
-  private scroll: ((delta: number) => void) | null = null;
-  private openState = false;
+  private rootEl: HTMLDivElement | null = null;
+  private levels: PanelLevel[] = [];
+  private hoverTimer: ReturnType<typeof setTimeout> | null = null;
   private domBound = false;
+  private rootPos: InlinePoint = { x: 160, y: 90 };
 
   public isOpen(): boolean {
-    return this.openState && !!this.root?.visible;
+    return this.levels.length > 0 && Boolean(this.rootEl?.classList.contains("open"));
   }
 
-  private ensureRoot(): Phaser.GameObjects.Container {
+  private clearHoverTimer(): void {
+    if (this.hoverTimer !== null) {
+      clearTimeout(this.hoverTimer);
+      this.hoverTimer = null;
+    }
+  }
+
+  private ensureRoot(): HTMLDivElement | null {
+    if (typeof document === "undefined") {
+      return null;
+    }
+    if (!this.rootEl || !document.body.contains(this.rootEl)) {
+      let el = $<HTMLDivElement>(`#${ROOT_ID}`);
+      if (!el) {
+        el = document.createElement("div");
+        el.id = ROOT_ID;
+        document.body.appendChild(el);
+      }
+      this.rootEl = el;
+    }
+
     if (!this.domBound && typeof window !== "undefined") {
       this.domBound = true;
-      window.addEventListener("keydown", e => {
-        if (!this.isOpen() || e.isComposing) {
-          return;
-        }
-        if (e.key === "Escape" || e.key === "Enter") {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          this.close(e.key === "Enter");
-        } else if (this.step && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          this.step((e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : 1));
-        } else if (e.target === this.activeInput?.node) {
-          e.stopPropagation();
-        }
-      }, true);
-      window.addEventListener("wheel", e => {
-        if (this.isOpen() && this.step && e.deltaY) {
-          e.preventDefault();
-          (this.scroll ?? this.step)((e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 10 : 1));
-        }
-      }, { passive: false });
-    }
-
-    if (this.sceneRef !== globalScene || !this.root?.scene) {
-      this.sceneRef = globalScene;
-      this.root = globalScene.add.container(0, 0).setName("inline-mod-root").setVisible(false);
-      const backdrop = globalScene.add
-        .rectangle(0, 0, globalScene.scaledCanvas.width, globalScene.scaledCanvas.height, 0x000000, 0.001)
-        .setOrigin(0)
-        .setInteractive();
-      backdrop.on(
-        "pointerdown",
-        (_p: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
-          event?.stopPropagation();
-          this.close(false);
+      window.addEventListener(
+        "contextmenu",
+        e => {
+          if (e.target === globalScene?.game?.canvas || this.isOpen()) {
+            e.preventDefault();
+          }
         },
+        true,
       );
-      this.panel = globalScene.add.container(0, 0).setName("inline-mod-panel");
-      this.root.add([backdrop, this.panel]);
-      globalScene.uiContainer.add(this.root);
+
+      window.addEventListener(
+        "keydown",
+        e => {
+          if (!this.isOpen() || e.isComposing) {
+            return;
+          }
+          const top = this.levels.at(-1);
+          const isInput = e.target instanceof HTMLInputElement;
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            this.close(false);
+            return;
+          }
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            if (top?.stepKey) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              const dir = e.key === "ArrowDown" ? 1 : -1;
+              top.stepKey(dir * (e.shiftKey ? 10 : 1));
+              return;
+            }
+          }
+          if (e.key === "Enter") {
+            if (top?.commitKey) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              top.commitKey();
+              return;
+            }
+          }
+          if (e.key === "ArrowRight" && (!isInput || !(e.target as HTMLInputElement).value)) {
+            if (top?.expandKey) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              top.expandKey();
+              return;
+            }
+          }
+          if (e.key === "ArrowLeft" && this.levels.length > 1 && (!isInput || !(e.target as HTMLInputElement).value)) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            this.trimLevels(this.levels.length - 1);
+            return;
+          }
+          e.stopImmediatePropagation();
+        },
+        true,
+      );
+
+      window.addEventListener(
+        "keyup",
+        e => {
+          if (this.isOpen()) {
+            e.stopImmediatePropagation();
+          }
+        },
+        true,
+      );
+
+      window.addEventListener("resize", () => {
+        if (this.isOpen()) {
+          this.repositionAll();
+        }
+      });
     }
 
-    globalScene.uiContainer.bringToTop(this.root);
-    return this.root;
+    return this.rootEl;
+  }
+
+  private toClientPoint(pos: InlinePoint): { x: number; y: number } {
+    const canvas = globalScene?.game?.canvas;
+    const scaled = globalScene?.scaledCanvas;
+    if (!canvas || !scaled) {
+      return { x: pos.x, y: pos.y };
+    }
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: Math.round(rect.left + (pos.x / scaled.width) * rect.width),
+      y: Math.round(rect.top + (pos.y / scaled.height) * rect.height),
+    };
   }
 
   public close(commit = false): void {
-    if (!this.openState) {
+    this.clearHoverTimer();
+    if (!this.levels.length) {
       return;
     }
-    const apply = this.commitFn;
-    const value = this.activeInput?.text.trim() ?? "";
-    this.openState = false;
-    this.commitFn = null;
-    this.step = null;
-    this.scroll = null;
-    this.activeInput?.setBlur();
-    this.activeInput = null;
-    this.panel?.removeAll(true);
-    this.root?.setVisible(false);
-    if (commit) {
-      apply?.(value);
+    const top = this.levels.at(-1);
+    const commitFn = commit ? top?.commitKey : undefined;
+    this.levels = [];
+    if (this.rootEl) {
+      this.rootEl.classList.remove("open");
+      this.rootEl.innerHTML = "";
+    }
+    if (commitFn) {
+      commitFn();
     }
   }
 
@@ -285,167 +460,694 @@ class InlineModManager {
     if (!this.isOpen()) {
       return false;
     }
+    const top = this.levels.at(-1);
     switch (button) {
       case Button.CANCEL:
-        this.close(false);
+        if (this.levels.length > 1) {
+          this.trimLevels(this.levels.length - 1);
+        } else {
+          this.close(false);
+        }
         break;
       case Button.ACTION:
       case Button.SUBMIT:
-        this.close(true);
+        top?.commitKey?.();
+        break;
+      case Button.UP:
+        top?.stepKey?.(-1);
+        break;
+      case Button.DOWN:
+        top?.stepKey?.(1);
         break;
       case Button.LEFT:
-      case Button.DOWN:
-        this.step?.(-1);
+        if (this.levels.length > 1) {
+          this.trimLevels(this.levels.length - 1);
+        }
         break;
       case Button.RIGHT:
-      case Button.UP:
-        this.step?.(1);
+        top?.expandKey?.();
         break;
     }
     return true;
   }
 
-  private begin(pos: InlinePoint, width: number, anchor: number, reverse = false): void {
-    const height = FIELD_HEIGHT;
-    this.close(false);
+  private resetRoot(pos: InlinePoint): HTMLDivElement | null {
     const root = this.ensureRoot();
-    this.openState = true;
-    root.setVisible(true);
-    const { width: w, height: h } = globalScene.scaledCanvas;
-    this.panel!.setPosition(
-      Phaser.Math.Clamp(Math.round(pos.x - anchor), SCREEN_PADDING, w - width - SCREEN_PADDING),
-      Phaser.Math.Clamp(Math.round(pos.y - FIELD_HEIGHT / 2), SCREEN_PADDING, h - height - SCREEN_PADDING),
-    );
-    const bg = addWindow(0, 0, width, height, false, false, 0, 0, WindowVariant.XTHIN);
-    bindModTap(bg, () => {}, new Phaser.Geom.Rectangle(0, 0, width, height));
-    this.panel!.add(bg);
-    const controls = reverse ? 0 : width - CONTROL_WIDTH * 2;
-    this.button(controls, CONTROL_WIDTH, "OK", () => this.close(true), TextStyle.SUMMARY_GREEN);
-    this.button(controls + CONTROL_WIDTH, CONTROL_WIDTH, "X", () => this.close(false), TextStyle.SUMMARY_PINK);
+    if (!root) {
+      return null;
+    }
+    this.clearHoverTimer();
+    this.levels = [];
+    this.rootPos = pos;
+    root.innerHTML = "";
+    const backdrop = document.createElement("div");
+    backdrop.className = "mm-backdrop";
+    const stopAndClose = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.close(false);
+    };
+    backdrop.addEventListener("pointerdown", stopAndClose);
+    backdrop.addEventListener("contextmenu", stopAndClose);
+    root.appendChild(backdrop);
+    root.classList.add("open");
+    return root;
   }
 
-  private button(x: number, width: number, label: string, select: () => void, style = TextStyle.SUMMARY_BLUE) {
-    const hit = globalScene.add.rectangle(x, 0, width, FIELD_HEIGHT, 0xffffff, 0.001).setOrigin(0);
-    const text = addTextObject(x + width / 2, FIELD_HEIGHT / 2, label, style).setOrigin(0.5);
-    if (text.displayWidth > width - FIELD_GAP) {
-      text.displayWidth = width - FIELD_GAP;
+  private trimLevels(keepCount: number): void {
+    this.clearHoverTimer();
+    while (this.levels.length > keepCount) {
+      const removed = this.levels.pop();
+      removed?.anchorRow?.classList.remove("expanded");
+      removed?.el.remove();
     }
-    let pressed: Phaser.Input.Pointer | undefined;
-    bindModTap(hit, (_pos, pointer) => {
-      pressed = pointer;
+    const parent = this.levels.at(-1);
+    if (parent) {
+      for (const row of $$(".mm-row.expanded", parent.el)) {
+        row.classList.remove("expanded");
+      }
+    }
+  }
+
+  private refreshAll(): void {
+    for (const lvl of this.levels) {
+      lvl.refresh();
+    }
+  }
+
+  private repositionAll(): void {
+    for (let i = 0; i < this.levels.length; i++) {
+      this.positionLevel(i);
+    }
+  }
+
+  private positionLevel(depth: number): void {
+    const lvl = this.levels[depth];
+    if (!lvl) {
+      return;
+    }
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rect = lvl.el.getBoundingClientRect();
+    const w = rect.width || 240;
+    const h = rect.height || 180;
+
+    if (depth === 0 || !lvl.anchorRow || !this.levels[depth - 1]) {
+      const pt = this.toClientPoint(this.rootPos);
+      const left = Phaser.Math.Clamp(pt.x, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vw - w - VIEWPORT_MARGIN));
+      const top = Phaser.Math.Clamp(pt.y, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vh - h - VIEWPORT_MARGIN));
+      lvl.el.style.left = `${left}px`;
+      lvl.el.style.top = `${top}px`;
+      return;
+    }
+
+    const parentRect = this.levels[depth - 1].el.getBoundingClientRect();
+    const rowRect = lvl.anchorRow.getBoundingClientRect();
+
+    if (vw < MOBILE_BREAKPOINT) {
+      const left = Phaser.Math.Clamp(
+        parentRect.left + 10,
+        VIEWPORT_MARGIN,
+        Math.max(VIEWPORT_MARGIN, vw - w - VIEWPORT_MARGIN),
+      );
+      const top = Phaser.Math.Clamp(
+        parentRect.top + 10,
+        VIEWPORT_MARGIN,
+        Math.max(VIEWPORT_MARGIN, vh - h - VIEWPORT_MARGIN),
+      );
+      lvl.el.style.left = `${left}px`;
+      lvl.el.style.top = `${top}px`;
+      return;
+    }
+
+    let left = parentRect.right + PANEL_GAP;
+    if (left + w > vw - VIEWPORT_MARGIN) {
+      const flipped = parentRect.left - PANEL_GAP - w;
+      left = flipped >= VIEWPORT_MARGIN
+        ? flipped
+        : Phaser.Math.Clamp(left, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vw - w - VIEWPORT_MARGIN));
+    }
+    const top = Phaser.Math.Clamp(
+      rowRect.top - 6,
+      VIEWPORT_MARGIN,
+      Math.max(VIEWPORT_MARGIN, vh - h - VIEWPORT_MARGIN),
+    );
+    lvl.el.style.left = `${left}px`;
+    lvl.el.style.top = `${top}px`;
+  }
+
+  private createPanelShell(title: string | undefined, depth: number): HTMLDivElement {
+    const panel = document.createElement("div");
+    panel.className = "mm-panel";
+    for (const evt of ["pointerdown", "mousedown", "mouseup", "click", "wheel", "contextmenu"] as const) {
+      panel.addEventListener(evt, e => {
+        e.stopPropagation();
+        if (evt === "contextmenu") {
+          e.preventDefault();
+        }
+      });
+    }
+    panel.addEventListener("pointerenter", () => {
+      this.clearHoverTimer();
     });
-    hit.on("pointerout", () => {
-      pressed = undefined;
-    });
-    hit.on("pointerup", (pointer: Phaser.Input.Pointer) => {
-      if (pressed !== pointer) {
+
+    if (title || depth > 0) {
+      const header = document.createElement("div");
+      header.className = "mm-header";
+      const leftWrap = document.createElement("div");
+      leftWrap.className = "mm-header-left";
+
+      if (depth > 0) {
+        const backBtn = document.createElement("button");
+        backBtn.type = "button";
+        backBtn.className = "mm-icon-btn";
+        backBtn.textContent = "<";
+        backBtn.addEventListener("click", () => {
+          this.trimLevels(depth);
+        });
+        leftWrap.appendChild(backBtn);
+      }
+
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "mm-title";
+      titleSpan.textContent = title || "Menu";
+      leftWrap.appendChild(titleSpan);
+      header.appendChild(leftWrap);
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "mm-icon-btn";
+      closeBtn.textContent = "X";
+      closeBtn.addEventListener("click", () => {
+        this.close(false);
+      });
+      header.appendChild(closeBtn);
+
+      panel.appendChild(header);
+    }
+
+    return panel;
+  }
+
+  private mountMenuLevel(
+    config: Omit<InlineMenuConfig, "pos">,
+    depth: number,
+    anchorRow: HTMLElement | null,
+  ): void {
+    const root = this.ensureRoot();
+    if (!root || !config.items.length) {
+      return;
+    }
+    this.trimLevels(depth);
+    anchorRow?.classList.add("expanded");
+
+    const panel = this.createPanelShell(config.title, depth);
+    const searchable = config.searchable ?? config.items.length > AUTO_SEARCH_THRESHOLD;
+    const persistent = config.keepOpen ?? depth > 0;
+
+    let searchInput: HTMLInputElement | null = null;
+    if (searchable) {
+      const searchWrap = document.createElement("div");
+      searchWrap.className = "mm-search-wrap";
+      searchInput = document.createElement("input");
+      searchInput.type = "text";
+      searchInput.className = "mm-input";
+      searchInput.placeholder = "Search...";
+      searchInput.autocomplete = "off";
+      searchInput.spellcheck = false;
+      searchWrap.appendChild(searchInput);
+      panel.appendChild(searchWrap);
+    }
+
+    const listEl = document.createElement("div");
+    listEl.className = "mm-list";
+    panel.appendChild(listEl);
+
+    let filtered: InlineMenuItem[] = config.items;
+    let renderedCount = 0;
+    let activeIdx = Math.max(
+      0,
+      filtered.findIndex(it => resolveRight(it) === "*"),
+    );
+    const rowEntries: { item: InlineMenuItem; row: HTMLButtonElement; labelEl: HTMLSpanElement; valEl: HTMLSpanElement }[] = [];
+
+    const updateRowVisual = (entry: (typeof rowEntries)[number], idx: number) => {
+      const { item, row, labelEl, valEl } = entry;
+      labelEl.textContent = resolveLabel(item);
+      valEl.textContent = resolveRight(item);
+      const toneClass = styleToToneClass(resolveStyle(item), item.tone);
+      row.className = "mm-row";
+      if (toneClass) {
+        row.classList.add(toneClass);
+      }
+      if (idx === activeIdx) {
+        row.classList.add("active");
+      }
+      if (this.levels[depth + 1]?.anchorRow === row) {
+        row.classList.add("expanded");
+      }
+    };
+
+    const openChildForRow = (item: InlineMenuItem, row: HTMLButtonElement) => {
+      const spec = resolveSubmenu(item);
+      if (!spec) {
+        return false;
+      }
+      if (this.levels[depth + 1]?.anchorRow === row) {
+        return true;
+      }
+      this.mountSubmenuSpec(spec, depth + 1, row);
+      return true;
+    };
+
+    const activateItem = (item: InlineMenuItem, row: HTMLButtonElement, pointerType?: string) => {
+      const childAvailable = hasSubmenu(item);
+      if (childAvailable) {
+        const alreadyExpanded = this.levels[depth + 1]?.anchorRow === row;
+        if (!alreadyExpanded || pointerType !== "mouse" || !item.onSelect) {
+          openChildForRow(item, row);
+          return;
+        }
+      }
+
+      if (!item.onSelect) {
         return;
       }
-      pressed = undefined;
-      globalScene.ui.playSelect();
-      select();
+
+      globalScene.ui?.playSelect();
+      const shouldKeepOpen = item.keepOpen ?? persistent;
+      if (shouldKeepOpen) {
+        item.onSelect(this.rootPos);
+        this.refreshAll();
+      } else {
+        this.close(false);
+        item.onSelect(this.rootPos);
+      }
+    };
+
+    const appendChunk = (targetCount: number) => {
+      const limit = Math.min(filtered.length, targetCount);
+      for (let i = renderedCount; i < limit; i++) {
+        const item = filtered[i];
+        const idx = i;
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "mm-row";
+
+        const labelEl = document.createElement("span");
+        labelEl.className = "mm-row-label";
+        row.appendChild(labelEl);
+
+        const rightWrap = document.createElement("span");
+        rightWrap.className = "mm-row-right";
+        const valEl = document.createElement("span");
+        rightWrap.appendChild(valEl);
+
+        if (hasSubmenu(item)) {
+          const chev = document.createElement("span");
+          chev.className = "mm-chevron";
+          chev.textContent = ">";
+          rightWrap.appendChild(chev);
+        }
+        row.appendChild(rightWrap);
+
+        const entry = { item, row, labelEl, valEl };
+        rowEntries.push(entry);
+        updateRowVisual(entry, idx);
+
+        row.addEventListener("pointerenter", e => {
+          if (e.pointerType !== "mouse") {
+            return;
+          }
+          activeIdx = idx;
+          for (let r = 0; r < rowEntries.length; r++) {
+            rowEntries[r].row.classList.toggle("active", r === activeIdx);
+          }
+          this.clearHoverTimer();
+          if (hasSubmenu(item)) {
+            this.hoverTimer = setTimeout(() => {
+              if (this.levels[depth]?.el === panel) {
+                openChildForRow(item, row);
+              }
+            }, HOVER_OPEN_DELAY);
+          } else if (this.levels.length > depth + 1) {
+            this.hoverTimer = setTimeout(() => {
+              if (this.levels[depth]?.el === panel) {
+                this.trimLevels(depth + 1);
+              }
+            }, HOVER_CLOSE_DELAY);
+          }
+        });
+
+        row.addEventListener("click", e => {
+          activeIdx = idx;
+          const pType = (e as PointerEvent).pointerType || "mouse";
+          activateItem(item, row, pType);
+        });
+
+        listEl.appendChild(row);
+      }
+      renderedCount = limit;
+    };
+
+    const rebuildList = () => {
+      this.trimLevels(depth + 1);
+      listEl.innerHTML = "";
+      rowEntries.length = 0;
+      renderedCount = 0;
+      if (!filtered.length) {
+        const empty = document.createElement("div");
+        empty.className = "mm-empty";
+        empty.textContent = "No matches";
+        listEl.appendChild(empty);
+        return;
+      }
+      const initialCount = Math.max(RENDER_CHUNK_SIZE, activeIdx + 30);
+      appendChunk(initialCount);
+      const activeEntry = rowEntries[activeIdx];
+      if (activeEntry && activeIdx > 6) {
+        requestAnimationFrame(() => {
+          activeEntry.row.scrollIntoView({ block: "nearest" });
+        });
+      }
+    };
+
+    listEl.addEventListener("scroll", () => {
+      if (renderedCount < filtered.length && listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 100) {
+        appendChunk(renderedCount + RENDER_CHUNK_SIZE);
+      }
     });
-    this.panel!.add([hit, text]);
-    return text;
+
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        const q = searchInput!.value.trim().toLowerCase();
+        filtered = q
+          ? config.items.filter(it => (it.searchKey ?? resolveLabel(it)).toLowerCase().includes(q))
+          : config.items;
+        activeIdx = q && filtered.length
+          ? Math.max(0, filtered.findIndex(it => resolveLabel(it).toLowerCase() === q))
+          : Math.max(0, filtered.findIndex(it => resolveRight(it) === "*"));
+        rebuildList();
+      });
+    }
+
+    const level: PanelLevel = {
+      el: panel,
+      anchorRow,
+      refresh: () => {
+        for (let i = 0; i < rowEntries.length; i++) {
+          updateRowVisual(rowEntries[i], i);
+        }
+      },
+      stepKey: delta => {
+        if (!filtered.length) {
+          return;
+        }
+        activeIdx = Phaser.Math.Wrap(activeIdx + delta, 0, filtered.length);
+        if (activeIdx >= renderedCount) {
+          appendChunk(activeIdx + 30);
+        }
+        for (let i = 0; i < rowEntries.length; i++) {
+          rowEntries[i].row.classList.toggle("active", i === activeIdx);
+        }
+        rowEntries[activeIdx]?.row.scrollIntoView({ block: "nearest" });
+      },
+      commitKey: () => {
+        const entry = rowEntries[activeIdx];
+        if (entry) {
+          activateItem(entry.item, entry.row, "mouse");
+        }
+      },
+      expandKey: () => {
+        const entry = rowEntries[activeIdx];
+        if (entry && hasSubmenu(entry.item)) {
+          openChildForRow(entry.item, entry.row);
+        }
+      },
+    };
+
+    root.appendChild(panel);
+    this.levels.push(level);
+    rebuildList();
+    this.positionLevel(depth);
+
+    if (searchInput && (depth === 0 || window.innerWidth >= MOBILE_BREAKPOINT)) {
+      searchInput.focus();
+    }
   }
 
-  private field(x: number, width: number, title: string, value: string, length: number, numeric = false) {
-    const input = addTextInputObject(x + 3, 1, (width - 5) * 6, (FIELD_HEIGHT - 2) * 6, TextStyle.WINDOW, {
-      type: "text",
-      maxLength: length,
-    }).setOrigin(0);
-    this.panel!.add(input);
-    this.activeInput = input;
-    input.text = value;
-    const node = input.node as HTMLInputElement;
-    node.setAttribute("aria-label", title);
-    node.autocomplete = "off";
-    node.spellcheck = false;
-    node.inputMode = numeric ? "numeric" : "text";
-    node.enterKeyHint = "done";
-    node.style.background = "transparent";
-    node.style.color = getTextColor(TextStyle.WINDOW, false);
-    node.style.textAlign = "center";
-    node.style.padding = "0";
-    input.setFocus();
-    node.select();
-    return input;
-  }
+  private mountNumberLevel(
+    config: Omit<InlineNumberConfig, "pos">,
+    depth: number,
+    anchorRow: HTMLElement | null,
+  ): void {
+    const root = this.ensureRoot();
+    if (!root) {
+      return;
+    }
+    this.trimLevels(depth);
+    anchorRow?.classList.add("expanded");
 
-  public openNumber(config: InlineNumberConfig): void {
     const min = config.min ?? 0;
     const max = config.max ?? MAX_SAFE_COUNT;
     const clamp = (n: number) => Phaser.Math.Clamp(Math.round(n), min, max);
+    const readInitial = () => clamp(typeof config.value === "function" ? config.value() : config.value);
+
+    const panel = this.createPanelShell(config.title, depth);
+    const body = document.createElement("div");
+    body.className = "mm-editor";
+
+    const topRow = document.createElement("div");
+    topRow.className = "mm-editor-top";
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.inputMode = min < 0 ? "text" : "numeric";
+    input.className = "mm-input";
+    input.value = String(readInitial());
+    topRow.appendChild(input);
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "mm-btn mm-btn-primary";
+    applyBtn.textContent = "Apply";
+    topRow.appendChild(applyBtn);
+    body.appendChild(topRow);
+
+    let lastCommitted = readInitial();
+    const parseCurrent = () => {
+      const raw = input.value.trim();
+      return /^-?\d+$/.test(raw) ? clamp(Number(raw)) : lastCommitted;
+    };
+
+    const applyValue = (next: number, closeAfter: boolean) => {
+      const clamped = clamp(next);
+      input.value = String(clamped);
+      lastCommitted = clamped;
+      globalScene.ui?.playSelect();
+      if (closeAfter && depth === 0) {
+        this.close(false);
+        config.onChange(clamped);
+      } else {
+        config.onChange(clamped);
+        this.refreshAll();
+      }
+    };
+
+    applyBtn.addEventListener("click", () => {
+      applyValue(parseCurrent(), depth === 0);
+    });
+
+    input.addEventListener("wheel", e => {
+      e.preventDefault();
+      const delta = (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 10 : 1);
+      const next = clamp(parseCurrent() + delta);
+      input.value = String(next);
+      if (config.liveSteps ?? depth > 0) {
+        lastCommitted = next;
+        config.onChange(next);
+        this.refreshAll();
+      }
+    }, { passive: false });
+
     const steps: InlineStepChip[] = config.steps ?? [
       { label: "-10", delta: -10 },
       { label: "-1", delta: -1 },
       { label: "+1", delta: 1 },
       { label: "+10", delta: 10 },
     ];
-    const sizes = steps.map(s => Math.max(CONTROL_WIDTH, s.label.length * 5 + 6));
-    const inputWidth = Math.max(NUMBER_WIDTH, String(max).length * 5 + 8);
-    const width = inputWidth + sizes.reduce((a, b) => a + b, 0) + CONTROL_WIDTH * 2;
-    const reverse = config.pos.x > globalScene.scaledCanvas.width / 2;
-    const x = reverse ? width - inputWidth : 0;
-    this.begin(config.pos, width, x + inputWidth / 2, reverse);
-    const input = this.field(x, inputWidth, config.title, String(config.value), 17, min >= 0);
-    let pending: InlineStepChip | undefined;
-    const read = () => {
-      const raw = input.text.trim();
-      return /^-?\d+$/.test(raw) ? clamp(Number(raw)) : config.value;
-    };
-    input.on("textchange", () => {
-      pending = undefined;
-    });
-    this.step = delta => {
-      input.text = String(clamp(read() + delta));
-      pending = undefined;
-    };
-    let left = reverse ? CONTROL_WIDTH * 2 : inputWidth;
-    steps.forEach((step, i) => {
-      this.button(left, sizes[i], step.label, () => {
+
+    const chipsWrap = document.createElement("div");
+    chipsWrap.className = "mm-chips";
+    for (const step of steps) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "mm-chip";
+      chip.textContent = step.label;
+      chip.addEventListener("click", () => {
         if (step.action) {
-          input.text = step.label;
-          pending = step;
-        } else {
-          input.text = String(clamp(step.setValue ?? read() + (step.delta ?? 0)));
-          pending = undefined;
+          globalScene.ui?.playSelect();
+          const res = step.action();
+          if (res !== undefined) {
+            const clamped = clamp(res);
+            input.value = String(clamped);
+            lastCommitted = clamped;
+            config.onChange(clamped);
+          }
+          if (this.isOpen()) {
+            this.refreshAll();
+          }
+          return;
         }
+        const next = clamp(step.setValue ?? parseCurrent() + (step.delta ?? 0));
+        applyValue(next, false);
       });
-      left += sizes[i];
-    });
-    this.commitFn = value => {
-      if (pending?.action) {
-        const result = pending.action();
-        if (result !== undefined) {
-          config.onChange(clamp(result));
+      chipsWrap.appendChild(chip);
+    }
+    body.appendChild(chipsWrap);
+    panel.appendChild(body);
+
+    const level: PanelLevel = {
+      el: panel,
+      anchorRow,
+      refresh: () => {
+        if (typeof config.value === "function" && document.activeElement !== input) {
+          const fresh = readInitial();
+          input.value = String(fresh);
+          lastCommitted = fresh;
         }
-      } else if (/^-?\d+$/.test(value)) {
-        const next = clamp(Number(value));
-        if (next !== config.value) {
+      },
+      stepKey: dir => {
+        const next = clamp(parseCurrent() - dir);
+        input.value = String(next);
+        if (config.liveSteps ?? depth > 0) {
+          lastCommitted = next;
           config.onChange(next);
+          this.refreshAll();
         }
+      },
+      commitKey: () => {
+        applyValue(parseCurrent(), depth === 0);
+      },
+    };
+
+    root.appendChild(panel);
+    this.levels.push(level);
+    this.positionLevel(depth);
+    input.focus();
+    input.select();
+  }
+
+  private mountTextLevel(
+    config: Omit<InlineTextConfig, "pos">,
+    depth: number,
+    anchorRow: HTMLElement | null,
+  ): void {
+    const root = this.ensureRoot();
+    if (!root) {
+      return;
+    }
+    this.trimLevels(depth);
+    anchorRow?.classList.add("expanded");
+
+    const readVal = () => (typeof config.value === "function" ? config.value() : config.value);
+    const panel = this.createPanelShell(config.title, depth);
+    const body = document.createElement("div");
+    body.className = "mm-editor";
+
+    const topRow = document.createElement("div");
+    topRow.className = "mm-editor-top";
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "mm-input";
+    input.maxLength = config.maxLength ?? 18;
+    input.value = readVal();
+    topRow.appendChild(input);
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "mm-btn mm-btn-primary";
+    applyBtn.textContent = "Apply";
+    topRow.appendChild(applyBtn);
+    body.appendChild(topRow);
+
+    const commitText = () => {
+      const val = input.value.trim();
+      globalScene.ui?.playSelect();
+      if (!val && config.onReset) {
+        const next = config.onReset();
+        input.value = next;
+      } else {
+        config.onChange(val);
+      }
+      if (depth === 0) {
+        this.close(false);
+      } else {
+        this.refreshAll();
       }
     };
+
+    applyBtn.addEventListener("click", commitText);
+
+    if (config.onReset) {
+      const chipsWrap = document.createElement("div");
+      chipsWrap.className = "mm-chips";
+      const clrBtn = document.createElement("button");
+      clrBtn.type = "button";
+      clrBtn.className = "mm-chip";
+      clrBtn.textContent = "Reset Default";
+      clrBtn.addEventListener("click", () => {
+        globalScene.ui?.playSelect();
+        input.value = config.onReset!();
+        this.refreshAll();
+      });
+      chipsWrap.appendChild(clrBtn);
+      body.appendChild(chipsWrap);
+    }
+
+    panel.appendChild(body);
+
+    const level: PanelLevel = {
+      el: panel,
+      anchorRow,
+      refresh: () => {},
+      commitKey: commitText,
+    };
+
+    root.appendChild(panel);
+    this.levels.push(level);
+    this.positionLevel(depth);
+    input.focus();
+    input.select();
+  }
+
+  private mountSubmenuSpec(spec: InlineSubmenuSpec, depth: number, anchorRow: HTMLElement | null): void {
+    switch (spec.kind) {
+      case "menu":
+        this.mountMenuLevel(spec.config, depth, anchorRow);
+        break;
+      case "number":
+        this.mountNumberLevel(spec.config, depth, anchorRow);
+        break;
+      case "text":
+        this.mountTextLevel(spec.config, depth, anchorRow);
+        break;
+    }
+  }
+
+  public openNumber(config: InlineNumberConfig): void {
+    if (!this.resetRoot(config.pos)) {
+      return;
+    }
+    this.mountNumberLevel(config, 0, null);
   }
 
   public openText(config: InlineTextConfig): void {
-    const width = NAME_WIDTH + CONTROL_WIDTH * 2 + (config.onReset ? 24 : 0);
-    this.begin(config.pos, width, NAME_WIDTH / 2);
-    const input = this.field(0, NAME_WIDTH, config.title, config.value, config.maxLength ?? 18);
-    if (config.onReset) {
-      this.button(NAME_WIDTH, 24, "CLR", () => {
-        input.text = "";
-        input.setFocus();
-      });
+    if (!this.resetRoot(config.pos)) {
+      return;
     }
-    this.commitFn = value => {
-      if (!value && config.onReset) {
-        config.onReset();
-      } else if (value !== config.value) {
-        config.onChange(value);
-      }
-    };
+    this.mountTextLevel(config, 0, null);
   }
 
   public openItemSearch(
@@ -454,184 +1156,29 @@ class InlineModManager {
     options: ModifierType[],
     select: (type: ModifierType) => void,
   ): void {
-    const width = ITEM_SEARCH_WIDTH;
-    const inputWidth = width - CONTROL_WIDTH * 2;
-    const height = ITEM_ROWS * ITEM_ROW_HEIGHT;
-    this.begin(pos, width, inputWidth / 2);
-    const panel = this.panel!;
-    const screenHeight = globalScene.scaledCanvas.height;
-    const above = pos.y > screenHeight / 2;
-    const listHeight = height + FIELD_GAP * 2;
-    const top = above ? -listHeight : FIELD_HEIGHT;
-    panel.y = Phaser.Math.Clamp(
-      panel.y,
-      SCREEN_PADDING + (above ? listHeight : 0),
-      screenHeight - SCREEN_PADDING - FIELD_HEIGHT - (above ? 0 : listHeight),
-    );
-    const input = this.field(0, inputWidth, current.name, "", 64);
-    (input.node as HTMLInputElement).placeholder = current.name;
-    const y = top + FIELD_GAP;
-    panel.add(addWindow(0, top, width, listHeight, false, false, 0, 0, WindowVariant.XTHIN));
-    const rows = Array.from({ length: ITEM_ROWS }, (_, row) => {
-      const center = y + (row + 0.5) * ITEM_ROW_HEIGHT;
-      const icon = globalScene.add.image(18, center, "items", current.iconImage);
-      const name = addTextObject(27, center, "", TextStyle.WINDOW, { fontSize: "72px" }).setOrigin(0, 0.5);
-      panel.add([icon, name]);
-      return { icon, name };
+    const sorted = options
+      .slice()
+      .sort((a, b) => (b.tier ?? 0) - (a.tier ?? 0) || a.name.localeCompare(b.name));
+    this.openMenu({
+      pos,
+      title: `Item (${current.name})`,
+      searchable: true,
+      keepOpen: false,
+      items: sorted.map(type => ({
+        label: type.name,
+        rightText: type === current ? "*" : ModifierTier[type.tier] ?? "",
+        tone: type === current ? "gold" : tierToTone(type.tier),
+        searchKey: `${type.name} ${ModifierTier[type.tier] ?? ""}`,
+        onSelect: () => select(type),
+      })),
     });
-    const cursor = globalScene.add.image(6, 0, "cursor");
-    const thumb = globalScene.add.rectangle(width - 5, y, 2, height, 0xffffff, 0.7).setOrigin(0);
-    const hit = globalScene.add.rectangle(0, y, width, height, 0xffffff, 0.001).setOrigin(0).setInteractive();
-    panel.add([cursor, thumb, hit]);
-
-    const choices = options
-      .map(type => {
-        const name = type.name;
-        return { type, name, key: name.toLowerCase() };
-      })
-      .sort((a, b) => b.type.tier - a.type.tier || a.name.localeCompare(b.name));
-    let matches = choices;
-    let first = 0;
-    let index = -1;
-    const render = () => {
-      rows.forEach(({ icon, name }, row) => {
-        const match = matches[first + row];
-        icon.setVisible(!!match);
-        name.setText(match?.name ?? (row === 0 ? "—" : "")).clearTint().setScale(1 / 6);
-        if (match) {
-          icon.setFrame(match.type.iconImage).setDisplaySize(13, 13);
-          if (match.type.tier) {
-            name.setTint(getModifierTierTextTint(match.type.tier));
-          }
-          if (name.displayWidth > width - 36) {
-            name.displayWidth = width - 36;
-          }
-        }
-      });
-      cursor.setVisible(index >= 0).setY(y + (index - first + 0.5) * ITEM_ROW_HEIGHT);
-      thumb.setVisible(matches.length > ITEM_ROWS);
-      if (thumb.visible) {
-        thumb.displayHeight = Math.max(4, height * ITEM_ROWS / matches.length);
-        thumb.y = y + (height - thumb.displayHeight) * first / (matches.length - ITEM_ROWS);
-      }
-    };
-    input.on("textchange", () => {
-      const query = input.text.trim().toLowerCase();
-      matches = choices.filter(item => item.key.includes(query));
-      first = 0;
-      index = query && matches.length ? 0 : -1;
-      render();
-    });
-    this.step = delta => {
-      if (matches.length) {
-        index = Phaser.Math.Clamp(index - delta, 0, matches.length - 1);
-        first = Phaser.Math.Clamp(first, index - ITEM_ROWS + 1, index);
-        render();
-      }
-    };
-    this.scroll = delta => {
-      const next = Phaser.Math.Clamp(first - delta, 0, Math.max(0, matches.length - ITEM_ROWS));
-      if (next !== first) {
-        index = next + Math.max(0, index - first);
-        first = next;
-        render();
-      }
-    };
-    let downY: number | undefined;
-    let dragged = false;
-    hit.on(
-      "pointerdown",
-      (_pointer: Phaser.Input.Pointer, _x: number, localY: number, event: Phaser.Types.Input.EventData) => {
-        event.stopPropagation();
-        downY = localY;
-        dragged = false;
-      },
-    );
-    hit.on("pointermove", (pointer: Phaser.Input.Pointer, _x: number, localY: number) => {
-      if (downY === undefined || !pointer.isDown) {
-        return;
-      }
-      const delta = Math.trunc((localY - downY) / ITEM_ROW_HEIGHT);
-      if (delta) {
-        dragged = true;
-        downY += delta * ITEM_ROW_HEIGHT;
-        this.scroll?.(delta);
-      }
-    });
-    hit.on("pointerout", () => {
-      downY = undefined;
-    });
-    hit.on("pointerup", (_pointer: Phaser.Input.Pointer, _x: number, localY: number) => {
-      if (downY !== undefined && !dragged) {
-        const tapped = first + Math.floor(localY / ITEM_ROW_HEIGHT);
-        if (matches[tapped]) {
-          index = tapped;
-          globalScene.ui.playSelect();
-          this.close(true);
-        }
-      }
-      downY = undefined;
-    });
-    this.commitFn = () => {
-      if (matches[index]) {
-        select(matches[index].type);
-      }
-    };
-    render();
   }
 
   public openMenu(config: InlineMenuConfig): void {
-    if (!config.items.length) {
+    if (!config.items.length || !this.resetRoot(config.pos)) {
       return;
     }
-    const label = (item: InlineMenuItem) => typeof item.label === "function" ? item.label() : item.label;
-    const detail = (item: InlineMenuItem) =>
-      typeof item.rightText === "function" ? item.rightText() : item.rightText;
-    const searchable = config.searchable ?? config.items.length > 8;
-    const width = Math.max(config.width ?? 0, searchable ? 210 : 180);
-    const arrow = CONTROL_WIDTH;
-    const queryWidth = searchable ? 58 : 0;
-    const valueWidth = width - arrow * 4 - queryWidth;
-    this.begin(config.pos, width, arrow + queryWidth + valueWidth / 2);
-    let items = config.items;
-    let index = Math.max(0, items.findIndex(item => detail(item) === "*"));
-    const select = () => this.close(true);
-    const valueText = this.button(arrow + queryWidth, valueWidth, "", select, TextStyle.WINDOW);
-    const render = () => {
-      const item = items[index];
-      const suffix = item && detail(item);
-      const style = item && (typeof item.style === "function" ? item.style() : item.style);
-      valueText.setText(item ? [label(item), suffix].filter(Boolean).join(" ") : "—")
-        .setColor(getTextColor(style ?? TextStyle.WINDOW, false))
-        .setShadowColor(getTextColor(style ?? TextStyle.WINDOW, true))
-        .setScale(1 / 6);
-      if (valueText.displayWidth > valueWidth - FIELD_GAP) {
-        valueText.displayWidth = valueWidth - FIELD_GAP;
-      }
-    };
-    const cycle = (delta: number) => {
-      if (items.length) {
-        index = Phaser.Math.Wrap(index + delta, 0, items.length);
-        render();
-      }
-    };
-    this.step = cycle;
-    this.button(0, arrow, "<", () => cycle(-1));
-    this.button(width - arrow * 3, arrow, ">", () => cycle(1));
-    if (searchable) {
-      const input = this.field(arrow, queryWidth, config.title ?? "", "", 40);
-      (input.node as HTMLInputElement).placeholder = "…";
-      input.on("textchange", () => {
-        const query = input.text.trim().toLowerCase();
-        items = query
-          ? config.items.filter(item => (item.searchKey ?? label(item)).toLowerCase().includes(query))
-          : config.items;
-        index = Math.max(0, items.findIndex(item => label(item).toLowerCase() === query));
-        render();
-      });
-    }
-    this.commitFn = () => items[index]?.onSelect(config.pos);
-    render();
+    this.mountMenuLevel(config, 0, null);
   }
 }
 
@@ -700,39 +1247,44 @@ export async function refreshPokemonVisuals(pokemon: Pokemon, onUpdated?: () => 
   onUpdated?.();
 }
 
+export function setPokemonShinyState(
+  pokemon: Pokemon,
+  shiny: boolean,
+  variant: Variant,
+  fusion = false,
+  onUpdated?: () => void,
+): void {
+  if (fusion && pokemon.isFusion()) {
+    pokemon.fusionShiny = shiny;
+    pokemon.fusionVariant = shiny ? variant : 0;
+  } else {
+    pokemon.shiny = shiny;
+    pokemon.variant = shiny ? variant : 0;
+  }
+  if (shiny) {
+    audioManager.playSound("se/sparkle");
+  } else {
+    globalScene.ui?.playSelect();
+  }
+  refreshPokemonVisuals(pokemon, onUpdated);
+}
+
 export function cyclePokemonShiny(pokemon: Pokemon, fusion = false, onUpdated?: () => void): void {
   if (fusion && pokemon.isFusion()) {
     if (!pokemon.fusionShiny) {
-      pokemon.fusionShiny = true;
-      pokemon.fusionVariant = 0;
+      setPokemonShinyState(pokemon, true, 0, true, onUpdated);
     } else if (pokemon.fusionVariant < 2) {
-      pokemon.fusionVariant = (pokemon.fusionVariant + 1) as Variant;
+      setPokemonShinyState(pokemon, true, (pokemon.fusionVariant + 1) as Variant, true, onUpdated);
     } else {
-      pokemon.fusionShiny = false;
-      pokemon.fusionVariant = 0;
+      setPokemonShinyState(pokemon, false, 0, true, onUpdated);
     }
-    if (pokemon.fusionShiny) {
-      audioManager.playSound("se/sparkle");
-    } else {
-      globalScene.ui?.playSelect();
-    }
+  } else if (!pokemon.shiny) {
+    setPokemonShinyState(pokemon, true, 0, false, onUpdated);
+  } else if (pokemon.variant < 2) {
+    setPokemonShinyState(pokemon, true, (pokemon.variant + 1) as Variant, false, onUpdated);
   } else {
-    if (!pokemon.shiny) {
-      pokemon.shiny = true;
-      pokemon.variant = 0;
-    } else if (pokemon.variant < 2) {
-      pokemon.variant = (pokemon.variant + 1) as Variant;
-    } else {
-      pokemon.shiny = false;
-      pokemon.variant = 0;
-    }
-    if (pokemon.shiny) {
-      audioManager.playSound("se/sparkle");
-    } else {
-      globalScene.ui?.playSelect();
-    }
+    setPokemonShinyState(pokemon, false, 0, false, onUpdated);
   }
-  refreshPokemonVisuals(pokemon, onUpdated);
 }
 
 export function setPokemonStatus(pokemon: Pokemon, effect: StatusEffect, onUpdated?: () => void): void {
@@ -802,34 +1354,36 @@ export function setPokemonHp(pokemon: Pokemon, nextHp: number, onUpdated?: () =>
   }
 }
 
-export function openPokemonNameEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+function buildPokemonNameSpec(pokemon: Pokemon, onUpdated?: () => void): Omit<InlineTextConfig, "pos"> {
   const rename = (value: string) => {
     pokemon.nickname = value ? btoa(unescape(encodeURIComponent(value))) : undefined;
     pokemon.updateInfo(true);
     onUpdated?.();
   };
-  inlineMod.openText({
-    pos,
-    title: pokemon.getNameToRender({ useIllusion: false }),
-    value: pokemon.getNameToRender({ useIllusion: false }),
+  return {
+    title: "Nickname",
+    value: () => pokemon.getNameToRender({ useIllusion: false }),
     maxLength: 18,
     onReset: () => {
       rename("");
       return pokemon.getNameToRender({ useIllusion: false });
     },
     onChange: rename,
-  });
+  };
 }
 
-export function openPokemonExpEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+export function openPokemonNameEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+  inlineMod.openText({ pos, ...buildPokemonNameSpec(pokemon, onUpdated) });
+}
+
+function buildPokemonExpSpec(pokemon: Pokemon, onUpdated?: () => void): Omit<InlineNumberConfig, "pos"> {
   const rate = pokemon.species.growthRate;
   const atLevel = (level: number) => getLevelTotalExp(level, rate);
   const floor = atLevel(pokemon.level);
   const next = atLevel(Math.min(MAX_LEVEL, pokemon.level + 1));
-  inlineMod.openNumber({
-    pos,
+  return {
     title: i18next.t("pokemonSummary:expPoints"),
-    value: pokemon.exp,
+    value: () => pokemon.exp,
     min: atLevel(1),
     max: Math.min(Number.MAX_SAFE_INTEGER, atLevel(MAX_LEVEL)),
     steps: [
@@ -851,7 +1405,11 @@ export function openPokemonExpEditor(pokemon: Pokemon, pos: InlinePoint, onUpdat
       }
       setPokemonLevel(pokemon, low, onUpdated, exp);
     },
-  });
+  };
+}
+
+export function openPokemonExpEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+  inlineMod.openNumber({ pos, ...buildPokemonExpSpec(pokemon, onUpdated) });
 }
 
 export function setPokemonLevel(pokemon: Pokemon, nextLevel: number, onUpdated?: () => void, exp?: number): void {
@@ -954,6 +1512,7 @@ async function jumpToBattle(waveIndex: number, biome: BiomeId, onUpdated?: () =>
     return;
   }
 
+  inlineMod.close(false);
   globalScene.disableMenu = true;
   ui.clearText();
   await ui.setMode(UiMode.MESSAGE);
@@ -969,53 +1528,33 @@ export async function switchBattleBiome(nextBiome: BiomeId, onUpdated?: () => vo
   }
 }
 
-export function openBiomePicker(pos: InlinePoint, onUpdated?: () => void): void {
-  if (loadingDestination || !canEditBattle()) {
-    globalScene.ui.playError();
-    return;
-  }
+function buildBiomeItems(onUpdated?: () => void): InlineMenuItem[] {
   const biomeValues = getEnumValues(BiomeId).filter(b => allBiomes.has(b));
-  inlineMod.openMenu({
-    pos,
-    title: "Biome",
-    searchable: true,
-    width: 152,
-    items: biomeValues.map(b => ({
-      label: getBiomeName(b),
-      rightText: () => (globalScene.arena?.biomeId === b ? "*" : ""),
-      style: () => (globalScene.arena?.biomeId === b ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-      onSelect: () => {
-        switchBattleBiome(b, onUpdated);
-      },
-    })),
-  });
+  return biomeValues.map(b => ({
+    label: getBiomeName(b),
+    rightText: () => (globalScene.arena?.biomeId === b ? "*" : ""),
+    style: () => (globalScene.arena?.biomeId === b ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+    keepOpen: false,
+    onSelect: () => {
+      switchBattleBiome(b, onUpdated);
+    },
+  }));
 }
 
-export function openWaveEditor(pos: InlinePoint, onUpdated?: () => void): void {
-  if (loadingDestination || !canEditBattle()) {
-    globalScene.ui.playError();
-    return;
-  }
+function buildWaveSpec(onUpdated?: () => void): Omit<InlineNumberConfig, "pos"> {
   const { gameMode } = globalScene;
   const max = gameMode.isEndless ? ENDLESS_LAST_WAVE : gameMode.isDaily ? DAILY_LAST_WAVE : CLASSIC_LAST_WAVE;
-  inlineMod.openNumber({
-    pos,
+  return {
     title: "Wave",
-    value: globalScene.currentBattle.waveIndex,
+    value: () => globalScene.currentBattle?.waveIndex ?? 1,
     min: 1,
     max,
+    liveSteps: false,
     steps: [
       { label: "-10", delta: -10 },
       { label: "-1", delta: -1 },
       { label: "+1", delta: 1 },
       { label: "+10", delta: 10 },
-      {
-        label: "Biome",
-        action: () => {
-          openBiomePicker(pos, onUpdated);
-          return undefined;
-        },
-      },
     ],
     onChange: waveIndex => {
       const endBiome =
@@ -1024,14 +1563,38 @@ export function openWaveEditor(pos: InlinePoint, onUpdated?: () => void): void {
         || (gameMode.hasShortBiomes && waveIndex % 50 === 0);
       jumpToBattle(waveIndex, endBiome ? BiomeId.END : globalScene.arena.biomeId, onUpdated);
     },
+  };
+}
+
+export function openBiomePicker(pos: InlinePoint, onUpdated?: () => void): void {
+  if (loadingDestination || !canEditBattle()) {
+    globalScene.ui.playError();
+    return;
+  }
+  inlineMod.openMenu({
+    pos,
+    title: "Biome",
+    searchable: true,
+    keepOpen: false,
+    items: buildBiomeItems(onUpdated),
   });
 }
 
-export function openMoneyEditor(pos: InlinePoint, onUpdated?: () => void): void {
+export function openWaveEditor(pos: InlinePoint, onUpdated?: () => void): void {
+  if (loadingDestination || !canEditBattle()) {
+    globalScene.ui.playError();
+    return;
+  }
   inlineMod.openNumber({
     pos,
+    ...buildWaveSpec(onUpdated),
+  });
+}
+
+function buildMoneySpec(onUpdated?: () => void): Omit<InlineNumberConfig, "pos"> {
+  return {
     title: "Money",
-    value: globalScene.money ?? 0,
+    value: () => globalScene.money ?? 0,
     min: 0,
     max: Number.MAX_SAFE_INTEGER,
     steps: [
@@ -1039,7 +1602,7 @@ export function openMoneyEditor(pos: InlinePoint, onUpdated?: () => void): void 
       { label: "+1K", delta: 1000 },
       { label: "+10K", delta: 10000 },
       { label: "+100K", delta: 100000 },
-      { label: "MAX", setValue: 999999999 },
+      { label: "MAX", setValue: MAX_SAFE_COUNT },
     ],
     onChange: val => {
       const increased = val >= (globalScene.money ?? 0);
@@ -1051,15 +1614,146 @@ export function openMoneyEditor(pos: InlinePoint, onUpdated?: () => void): void 
       }
       onUpdated?.();
     },
+  };
+}
+
+export function openMoneyEditor(pos: InlinePoint, onUpdated?: () => void): void {
+  inlineMod.openNumber({ pos, ...buildMoneySpec(onUpdated) });
+}
+
+export function openBattleQuickMod(pos: InlinePoint, onUpdated?: () => void): void {
+  const items: InlineMenuItem[] = [];
+  const editable = !loadingDestination && canEditBattle();
+
+  if (editable && globalScene.currentBattle && globalScene.arena) {
+    items.push(
+      {
+        label: "Wave",
+        rightText: () => `${globalScene.currentBattle?.waveIndex ?? 1}`,
+        submenu: () => ({ kind: "number", config: buildWaveSpec(onUpdated) }),
+      },
+      {
+        label: "Biome",
+        rightText: () => getBiomeName(globalScene.arena.biomeId),
+        submenu: () => ({
+          kind: "menu",
+          config: { title: "Biome", searchable: true, keepOpen: false, items: buildBiomeItems(onUpdated) },
+        }),
+      },
+      {
+        label: "Weather",
+        rightText: () => {
+          const wt = globalScene.arena?.weatherType ?? WeatherType.NONE;
+          return wt === WeatherType.NONE ? "None" : i18next.t(`arenaFlyout:${toCamelCase(WeatherType[wt])}`);
+        },
+        children: () =>
+          getEnumValues(WeatherType).map(type => ({
+            label: type === WeatherType.NONE ? "None" : i18next.t(`arenaFlyout:${toCamelCase(WeatherType[type])}`),
+            rightText: () => (type === globalScene.arena?.weatherType ? "*" : ""),
+            style: () => (type === globalScene.arena?.weatherType ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+            onSelect: () => {
+              if (type !== globalScene.arena.weatherType && !globalScene.arena.trySetWeather(type)) {
+                globalScene.ui.playError();
+              }
+            },
+          })),
+      },
+      {
+        label: "Terrain",
+        rightText: () => getTerrainName(globalScene.arena?.terrainType ?? TerrainType.NONE) || "None",
+        children: () =>
+          getEnumValues(TerrainType).map(type => ({
+            label: getTerrainName(type) || "None",
+            rightText: () => (type === globalScene.arena?.terrainType ? "*" : ""),
+            style: () => (type === globalScene.arena?.terrainType ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+            onSelect: () => {
+              if (type !== globalScene.arena.terrainType && !globalScene.arena.trySetTerrain(type)) {
+                globalScene.ui.playError();
+              }
+            },
+          })),
+      },
+    );
+  }
+
+  items.push(
+    {
+      label: "Money",
+      rightText: () => `${globalScene.money ?? 0}`,
+      submenu: () => ({ kind: "number", config: buildMoneySpec(onUpdated) }),
+    },
+    {
+      label: "Party Luck",
+      rightText: () => getLuckString(getPartyLuckValue(globalScene.getPlayerParty())),
+      submenu: () => ({
+        kind: "number",
+        config: {
+          title: "Party Luck",
+          value: () => getPartyLuckValue(globalScene.getPlayerParty()),
+          min: 0,
+          max: 14,
+          steps: [
+            { label: "D", setValue: 0 },
+            { label: "-1", delta: -1 },
+            { label: "+1", delta: 1 },
+            { label: "SSS", setValue: 14 },
+            {
+              label: "RST",
+              action: () => {
+                setPartyLuckValue(globalScene.getPlayerParty(), undefined);
+                globalScene.updateAndShowText(0);
+                return undefined;
+              },
+            },
+          ],
+          onChange: val => {
+            setPartyLuckValue(globalScene.getPlayerParty(), val);
+            globalScene.updateAndShowText(0);
+            onUpdated?.();
+          },
+        },
+      }),
+    },
+    {
+      label: "Score",
+      rightText: () => `${globalScene.score ?? 0}`,
+      submenu: () => ({
+        kind: "number",
+        config: {
+          title: "Score",
+          value: () => globalScene.score ?? 0,
+          min: 0,
+          max: Number.MAX_SAFE_INTEGER,
+          steps: [
+            { label: "0", setValue: 0 },
+            { label: "+1K", delta: 1000 },
+            { label: "+10K", delta: 10000 },
+            { label: "+100K", delta: 100000 },
+          ],
+          onChange: val => {
+            globalScene.score = val;
+            globalScene.updateScoreText();
+            onUpdated?.();
+          },
+        },
+      }),
+    },
+  );
+
+  inlineMod.openMenu({
+    pos,
+    title: "Battle & Run",
+    searchable: false,
+    keepOpen: true,
+    items,
   });
 }
 
-export function openPokemonHpEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+function buildPokemonHpSpec(pokemon: Pokemon, onUpdated?: () => void): Omit<InlineNumberConfig, "pos"> {
   const maxHp = pokemon.getMaxHp();
-  inlineMod.openNumber({
-    pos,
+  return {
     title: "HP",
-    value: pokemon.hp,
+    value: () => pokemon.hp,
     min: 0,
     max: maxHp,
     steps: [
@@ -1070,14 +1764,17 @@ export function openPokemonHpEditor(pokemon: Pokemon, pos: InlinePoint, onUpdate
       { label: "FULL", setValue: maxHp },
     ],
     onChange: val => setPokemonHp(pokemon, val, onUpdated),
-  });
+  };
 }
 
-export function openPokemonLevelEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
-  inlineMod.openNumber({
-    pos,
-    title: "Lv",
-    value: pokemon.level,
+export function openPokemonHpEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+  inlineMod.openNumber({ pos, ...buildPokemonHpSpec(pokemon, onUpdated) });
+}
+
+function buildPokemonLevelSpec(pokemon: Pokemon, onUpdated?: () => void): Omit<InlineNumberConfig, "pos"> {
+  return {
+    title: "Level",
+    value: () => pokemon.level,
     min: 1,
     max: MAX_LEVEL,
     steps: [
@@ -1088,19 +1785,21 @@ export function openPokemonLevelEditor(pokemon: Pokemon, pos: InlinePoint, onUpd
       { label: "MAX", setValue: Math.max(100, globalScene.getMaxExpLevel?.() || 100) },
     ],
     onChange: val => setPokemonLevel(pokemon, val, onUpdated),
-  });
+  };
 }
 
-export function openPokemonIvEditor(
+export function openPokemonLevelEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+  inlineMod.openNumber({ pos, ...buildPokemonLevelSpec(pokemon, onUpdated) });
+}
+
+function buildPokemonIvSpec(
   pokemon: Pokemon,
   stat: PermanentStat,
-  pos: InlinePoint,
   onUpdated?: () => void,
-): void {
-  inlineMod.openNumber({
-    pos,
+): Omit<InlineNumberConfig, "pos"> {
+  return {
     title: `${i18next.t(getStatKey(stat))} IV`,
-    value: pokemon.ivs[stat],
+    value: () => pokemon.ivs[stat],
     min: 0,
     max: MAX_IV,
     steps: [
@@ -1109,15 +1808,46 @@ export function openPokemonIvEditor(
       { label: "+1", delta: 1 },
       { label: "31", setValue: MAX_IV },
       {
-        label: "ALL31",
+        label: "ALL 31",
         action: () => {
           setAllPokemonIvs(pokemon, MAX_IV, onUpdated);
-          return undefined;
+          return MAX_IV;
         },
       },
     ],
     onChange: val => setPokemonIv(pokemon, stat, val, onUpdated),
-  });
+  };
+}
+
+export function openPokemonIvEditor(
+  pokemon: Pokemon,
+  stat: PermanentStat,
+  pos: InlinePoint,
+  onUpdated?: () => void,
+): void {
+  inlineMod.openNumber({ pos, ...buildPokemonIvSpec(pokemon, stat, onUpdated) });
+}
+
+function buildPokemonIvsItems(pokemon: Pokemon, onUpdated?: () => void): InlineMenuItem[] {
+  return [
+    {
+      label: "Max All IVs",
+      rightText: "31",
+      style: TextStyle.SUMMARY_GOLD,
+      onSelect: () => setAllPokemonIvs(pokemon, MAX_IV, onUpdated),
+    },
+    {
+      label: "Zero All IVs",
+      rightText: "0",
+      onSelect: () => setAllPokemonIvs(pokemon, 0, onUpdated),
+    },
+    ...PERMANENT_STATS.map(stat => ({
+      label: i18next.t(getStatKey(stat)),
+      rightText: () => `${pokemon.ivs[stat]}/31`,
+      style: () => (pokemon.ivs[stat] === MAX_IV ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+      submenu: () => ({ kind: "number" as const, config: buildPokemonIvSpec(pokemon, stat, onUpdated) }),
+    })),
+  ];
 }
 
 export function openPokemonIvsMenu(
@@ -1129,28 +1859,56 @@ export function openPokemonIvsMenu(
     pos,
     title: "IVs",
     searchable: false,
-    width: 142,
-    items: [
-      {
-        label: "Max All IVs",
-        rightText: "31",
-        style: TextStyle.SUMMARY_GOLD,
-        onSelect: () => setAllPokemonIvs(pokemon, MAX_IV, onUpdated),
-      },
-      {
-        label: "Zero All IVs",
-        rightText: "0",
-        onSelect: () => setAllPokemonIvs(pokemon, 0, onUpdated),
-      },
-      ...PERMANENT_STATS.map(stat => ({
-        label: i18next.t(getStatKey(stat)),
-        rightText: () => `${pokemon.ivs[stat]}/31`,
-        style: () => (pokemon.ivs[stat] === MAX_IV ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-        onSelect: () =>
-          openPokemonIvEditor(pokemon, stat, pos, onUpdated),
-      })),
-    ],
+    keepOpen: true,
+    items: buildPokemonIvsItems(pokemon, onUpdated),
   });
+}
+
+function buildMovePickerItems(
+  pokemon: Pokemon,
+  slotIndex: number,
+  onUpdated?: () => void,
+): InlineMenuItem[] {
+  const getMoveset = () => (globalScene.ui.mode === UiMode.FIGHT ? pokemon.getMoveset() : pokemon.moveset);
+  const validMoves = allMoves.filter(m => m && m.id !== MoveId.NONE && m.name && !m.name.endsWith(" (N)"));
+  const items: InlineMenuItem[] = [];
+  if (slotIndex < getMoveset().length && getMoveset().length > 1) {
+    items.push({
+      label: "(Empty Slot)",
+      style: TextStyle.SUMMARY_PINK,
+      onSelect: () => {
+        const ms = getMoveset();
+        if (slotIndex < ms.length && ms.length > 1) {
+          ms.splice(slotIndex, 1);
+          onUpdated?.();
+        }
+      },
+    });
+  }
+  for (const move of validMoves) {
+    items.push({
+      label: move.name,
+      rightText: () => (getMoveset()[slotIndex]?.moveId === move.id ? "*" : `${move.pp}PP`),
+      searchKey: `${move.name} ${PokemonType[move.type] ?? ""}`,
+      style: () => (getMoveset()[slotIndex]?.moveId === move.id ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+      onSelect: () => {
+        const ms = getMoveset();
+        if (ms[slotIndex]?.moveId === move.id) {
+          return;
+        }
+        const prevPpUp = ms[slotIndex]?.ppUp ?? 0;
+        const pm = new PokemonMove(move.id, 0, prevPpUp);
+        if (slotIndex < ms.length) {
+          ms[slotIndex] = pm;
+        } else {
+          ms.push(pm);
+        }
+        pokemon.loadAssets(false);
+        onUpdated?.();
+      },
+    });
+  }
+  return items;
 }
 
 export function openMovePicker(
@@ -1159,67 +1917,28 @@ export function openMovePicker(
   pos: InlinePoint,
   onUpdated?: () => void,
 ): void {
-  const moveset = globalScene.ui.mode === UiMode.FIGHT ? pokemon.getMoveset() : pokemon.moveset;
-  const validMoves = allMoves.filter(m => m && m.id !== MoveId.NONE && m.name && !m.name.endsWith(" (N)"));
-  const items: InlineMenuItem[] = [];
-  if (slotIndex < moveset.length && moveset.length > 1) {
-    items.push({
-      label: "(Empty Slot)",
-      style: TextStyle.SUMMARY_PINK,
-      onSelect: () => {
-        moveset.splice(slotIndex, 1);
-        onUpdated?.();
-      },
-    });
-  }
-  for (const move of validMoves) {
-    items.push({
-      label: move.name,
-      rightText: moveset[slotIndex]?.moveId === move.id ? "*" : `${move.pp}PP`,
-      searchKey: `${move.name} ${PokemonType[move.type] ?? ""}`,
-      style: () =>
-        moveset[slotIndex]?.moveId === move.id ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW,
-      onSelect: () => {
-        if (moveset[slotIndex]?.moveId === move.id) {
-          return;
-        }
-        const prevPpUp = moveset[slotIndex]?.ppUp ?? 0;
-        const pm = new PokemonMove(move.id, 0, prevPpUp);
-        if (slotIndex < moveset.length) {
-          moveset[slotIndex] = pm;
-        } else {
-          moveset.push(pm);
-        }
-        pokemon.loadAssets(false);
-        onUpdated?.();
-      },
-    });
-  }
   inlineMod.openMenu({
     pos,
     title: `Slot ${slotIndex + 1} Move`,
     searchable: true,
-    width: 164,
-    items,
+    keepOpen: false,
+    items: buildMovePickerItems(pokemon, slotIndex, onUpdated),
   });
 }
 
-export function openMovePpEditor(
+function buildMovePpSpec(
   pokemon: Pokemon,
   slotIndex: number,
-  pos: InlinePoint,
   onUpdated?: () => void,
-): void {
+): Omit<InlineNumberConfig, "pos"> | null {
   const moveset = globalScene.ui.mode === UiMode.FIGHT ? pokemon.getMoveset() : pokemon.moveset;
   const move = moveset[slotIndex];
   if (!move) {
-    return;
+    return null;
   }
-  const curPp = move.getMovePp() - move.ppUsed;
-  inlineMod.openNumber({
-    pos,
+  return {
     title: `${move.getName()} PP`,
-    value: curPp,
+    value: () => move.getMovePp() - move.ppUsed,
     min: 0,
     max: 999,
     steps: [
@@ -1257,14 +1976,22 @@ export function openMovePpEditor(
       }
       onUpdated?.();
     },
-  });
+  };
 }
 
-export function openPokemonMovesMenu(
+export function openMovePpEditor(
   pokemon: Pokemon,
+  slotIndex: number,
   pos: InlinePoint,
   onUpdated?: () => void,
 ): void {
+  const spec = buildMovePpSpec(pokemon, slotIndex, onUpdated);
+  if (spec) {
+    inlineMod.openNumber({ pos, ...spec });
+  }
+}
+
+function buildPokemonMovesItems(pokemon: Pokemon, onUpdated?: () => void): InlineMenuItem[] {
   const items: InlineMenuItem[] = [
     {
       label: "Restore All PP",
@@ -1299,62 +2026,114 @@ export function openPokemonMovesMenu(
         const m = pokemon.moveset[i];
         return m ? `${m.getMovePp() - m.ppUsed}/${m.getMovePp()}` : "+";
       },
-      onSelect: () => {
+      submenu: () => {
         const m = pokemon.moveset[i];
         if (!m) {
-          openMovePicker(pokemon, i, pos, onUpdated);
-          return;
+          return {
+            kind: "menu",
+            config: {
+              title: `Slot ${i + 1} Move`,
+              searchable: true,
+              keepOpen: true,
+              items: buildMovePickerItems(pokemon, i, onUpdated),
+            },
+          };
         }
-        inlineMod.openMenu({
-          pos,
-          title: m.getName(),
-          searchable: false,
-          width: 150,
-          items: [
-            {
-              label: "Change Move...",
-              onSelect: () => openMovePicker(pokemon, i, pos, onUpdated),
+        const slotItems: InlineMenuItem[] = [
+          {
+            label: "Change Move",
+            rightText: () => pokemon.moveset[i]?.getName() ?? "",
+            submenu: () => ({
+              kind: "menu",
+              config: {
+                title: `Slot ${i + 1} Move`,
+                searchable: true,
+                keepOpen: true,
+                items: buildMovePickerItems(pokemon, i, onUpdated),
+              },
+            }),
+          },
+          {
+            label: "Edit PP / Max PP",
+            rightText: () => {
+              const cur = pokemon.moveset[i];
+              return cur ? `${cur.getMovePp() - cur.ppUsed}/${cur.getMovePp()}` : "";
             },
-            {
-              label: "Edit PP / Max PP...",
-              rightText: () => `${m.getMovePp() - m.ppUsed}/${m.getMovePp()}`,
-              onSelect: () => openMovePpEditor(pokemon, i, pos, onUpdated),
+            submenu: () => {
+              const spec = buildMovePpSpec(pokemon, i, onUpdated);
+              return spec ? { kind: "number", config: spec } : null;
             },
-            {
-              label: "Cycle PP Ups",
-              rightText: () => `+${m.ppUp}`,
+          },
+          {
+            label: "PP Ups",
+            rightText: () => `+${pokemon.moveset[i]?.ppUp ?? 0}`,
+            children: [0, 1, 2, 3].map(ups => ({
+              label: `+${ups} PP Ups`,
+              rightText: () => ((pokemon.moveset[i]?.ppUp ?? 0) === ups ? "*" : ""),
+              style: () => ((pokemon.moveset[i]?.ppUp ?? 0) === ups ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
               onSelect: () => {
-                m.maxPpOverride = undefined;
-                m.ppUp = (m.ppUp + 1) % (MAX_PP_UP + 1);
-                m.ppUsed = Math.min(m.ppUsed, m.getMovePp());
+                const cur = pokemon.moveset[i];
+                if (!cur) {
+                  return;
+                }
+                cur.maxPpOverride = undefined;
+                cur.ppUp = ups;
+                cur.ppUsed = Math.min(cur.ppUsed, cur.getMovePp());
                 onUpdated?.();
               },
+            })),
+          },
+        ];
+        if (pokemon.moveset.length > 1) {
+          slotItems.push({
+            label: "Remove Move",
+            style: TextStyle.SUMMARY_PINK,
+            onSelect: () => {
+              if (pokemon.moveset.length > 1 && pokemon.moveset[i]) {
+                pokemon.moveset.splice(i, 1);
+                onUpdated?.();
+              }
             },
-          ],
-        });
+          });
+        }
+        return {
+          kind: "menu",
+          config: {
+            title: m.getName(),
+            searchable: false,
+            keepOpen: true,
+            items: slotItems,
+          },
+        };
       },
     });
   }
 
+  return items;
+}
+
+export function openPokemonMovesMenu(
+  pokemon: Pokemon,
+  pos: InlinePoint,
+  onUpdated?: () => void,
+): void {
   inlineMod.openMenu({
     pos,
     title: "Moves & PP",
     searchable: false,
-    width: 162,
-    items,
+    keepOpen: true,
+    items: buildPokemonMovesItems(pokemon, onUpdated),
   });
 }
 
-export function openPokemonStageEditor(
+function buildPokemonStageSpec(
   pokemon: Pokemon,
   stat: BattleStat,
-  pos: InlinePoint,
   onUpdated?: () => void,
-): void {
-  inlineMod.openNumber({
-    pos,
+): Omit<InlineNumberConfig, "pos"> {
+  return {
     title: i18next.t(getStatKey(stat)),
-    value: pokemon.getStatStage(stat),
+    value: () => pokemon.getStatStage(stat),
     min: MIN_STAGE,
     max: MAX_STAGE,
     steps: [
@@ -1369,7 +2148,54 @@ export function openPokemonStageEditor(
       pokemon.updateInfo(true);
       onUpdated?.();
     },
-  });
+  };
+}
+
+export function openPokemonStageEditor(
+  pokemon: Pokemon,
+  stat: BattleStat,
+  pos: InlinePoint,
+  onUpdated?: () => void,
+): void {
+  inlineMod.openNumber({ pos, ...buildPokemonStageSpec(pokemon, stat, onUpdated) });
+}
+
+function buildPokemonStagesItems(pokemon: Pokemon, onUpdated?: () => void): InlineMenuItem[] {
+  return [
+    {
+      label: "Max All (+6)",
+      style: TextStyle.SUMMARY_GOLD,
+      onSelect: () => {
+        for (const s of BATTLE_STATS) {
+          pokemon.setStatStage(s, MAX_STAGE);
+        }
+        pokemon.updateInfo(true);
+        onUpdated?.();
+      },
+    },
+    {
+      label: "Reset All (0)",
+      onSelect: () => {
+        for (const s of BATTLE_STATS) {
+          pokemon.setStatStage(s, 0);
+        }
+        pokemon.updateInfo(true);
+        onUpdated?.();
+      },
+    },
+    ...BATTLE_STATS.map(stat => ({
+      label: i18next.t(getStatKey(stat)),
+      rightText: () => {
+        const st = pokemon.getStatStage(stat);
+        return st > 0 ? `+${st}` : `${st}`;
+      },
+      style: () => {
+        const st = pokemon.getStatStage(stat);
+        return st > 0 ? TextStyle.SUMMARY_GOLD : st < 0 ? TextStyle.SUMMARY_PINK : TextStyle.WINDOW;
+      },
+      submenu: () => ({ kind: "number" as const, config: buildPokemonStageSpec(pokemon, stat, onUpdated) }),
+    })),
+  ];
 }
 
 export function openPokemonStagesMenu(
@@ -1381,43 +2207,30 @@ export function openPokemonStagesMenu(
     pos,
     title: "Stat Stages",
     searchable: false,
-    width: 146,
-    items: [
-      {
-        label: "Max All (+6)",
-        style: TextStyle.SUMMARY_GOLD,
-        onSelect: () => {
-          for (const s of BATTLE_STATS) {
-            pokemon.setStatStage(s, MAX_STAGE);
-          }
-          pokemon.updateInfo(true);
-          onUpdated?.();
-        },
-      },
-      {
-        label: "Reset All (0)",
-        onSelect: () => {
-          for (const s of BATTLE_STATS) {
-            pokemon.setStatStage(s, 0);
-          }
-          pokemon.updateInfo(true);
-          onUpdated?.();
-        },
-      },
-      ...BATTLE_STATS.map(stat => ({
-        label: i18next.t(getStatKey(stat)),
-        rightText: () => {
-          const st = pokemon.getStatStage(stat);
-          return st > 0 ? `+${st}` : `${st}`;
-        },
-        style: () => {
-          const st = pokemon.getStatStage(stat);
-          return st > 0 ? TextStyle.SUMMARY_GOLD : st < 0 ? TextStyle.SUMMARY_PINK : TextStyle.WINDOW;
-        },
-        onSelect: () => openPokemonStageEditor(pokemon, stat, pos, onUpdated),
-      })),
-    ],
+    keepOpen: true,
+    items: buildPokemonStagesItems(pokemon, onUpdated),
   });
+}
+
+function buildNatureItems(pokemon: Pokemon, onUpdated?: () => void): InlineMenuItem[] {
+  return getEnumValues(Nature).map(n => ({
+    label: getNatureName(n, true, true, true),
+    rightText: () => (pokemon.getNature() === n ? "*" : ""),
+    style: () => (pokemon.getNature() === n ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+    onSelect: () => {
+      pokemon.customPokemonData.nature = -1;
+      pokemon.setNature(n);
+      if (pokemon.isPlayer() && globalScene.gameData) {
+        const rootId = pokemon.species.getRootSpeciesId();
+        const dex = globalScene.gameData.dexData[rootId];
+        if (dex) {
+          dex.natureAttr |= 1 << (n + 1);
+        }
+      }
+      pokemon.updateInfo(true);
+      onUpdated?.();
+    },
+  }));
 }
 
 export function openPokemonNaturePicker(
@@ -1425,39 +2238,16 @@ export function openPokemonNaturePicker(
   pos: InlinePoint,
   onUpdated?: () => void,
 ): void {
-  const natures = getEnumValues(Nature);
   inlineMod.openMenu({
     pos,
     title: "Nature",
     searchable: true,
-    width: 164,
-    items: natures.map(n => ({
-      label: getNatureName(n, true, true, true),
-      rightText: () => (pokemon.getNature() === n ? "*" : ""),
-      style: () => (pokemon.getNature() === n ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-      onSelect: () => {
-        pokemon.customPokemonData.nature = -1;
-        pokemon.setNature(n);
-        if (pokemon.isPlayer() && globalScene.gameData) {
-          const rootId = pokemon.species.getRootSpeciesId();
-          const dex = globalScene.gameData.dexData[rootId];
-          if (dex) {
-            dex.natureAttr |= 1 << (n + 1);
-          }
-        }
-        pokemon.updateInfo(true);
-        onUpdated?.();
-      },
-    })),
+    keepOpen: false,
+    items: buildNatureItems(pokemon, onUpdated),
   });
 }
 
-export function openPokemonAbilityPicker(
-  pokemon: Pokemon,
-  passive: boolean,
-  pos: InlinePoint,
-  onUpdated?: () => void,
-): void {
+function buildAbilityItems(pokemon: Pokemon, passive: boolean, onUpdated?: () => void): InlineMenuItem[] {
   const validAbilities = allAbilities.filter(a => a && a.id !== AbilityId.NONE && a.name && !a.name.endsWith(" (N)"));
   const items: InlineMenuItem[] = [];
 
@@ -1479,6 +2269,7 @@ export function openPokemonAbilityPicker(
     });
     items.push({
       label: "Species Default Passive",
+      style: TextStyle.SUMMARY_BLUE,
       onSelect: () => {
         pokemon.passive = true;
         pokemon.customPokemonData.passive = -1;
@@ -1547,13 +2338,57 @@ export function openPokemonAbilityPicker(
     });
   }
 
+  return items;
+}
+
+export function openPokemonAbilityPicker(
+  pokemon: Pokemon,
+  passive: boolean,
+  pos: InlinePoint,
+  onUpdated?: () => void,
+): void {
   inlineMod.openMenu({
     pos,
     title: passive ? "Passive Ability" : "Ability",
     searchable: true,
-    width: 164,
-    items,
+    keepOpen: passive,
+    items: buildAbilityItems(pokemon, passive, onUpdated),
   });
+}
+
+function buildTeraItems(pokemon: Pokemon, onUpdated?: () => void): InlineMenuItem[] {
+  const unlockTera = () => {
+    if (globalScene.gameData && !Object.hasOwn(globalScene.gameData.achvUnlocks, achvs.TERASTALLIZE.id)) {
+      globalScene.gameData.achvUnlocks[achvs.TERASTALLIZE.id] = Date.now();
+    }
+  };
+  return [
+    {
+      label: () => `Terastallized: ${pokemon.isTerastallized ? "ON" : "OFF"}`,
+      style: () => (pokemon.isTerastallized ? TextStyle.SUMMARY_GOLD : TextStyle.SUMMARY_BLUE),
+      onSelect: () => {
+        unlockTera();
+        pokemon.isTerastallized = !pokemon.isTerastallized;
+        pokemon.updateRenderNodeData();
+        onUpdated?.();
+      },
+    },
+    ...TERA_TYPES.map(t => {
+      const typeName = toTitleCase(i18next.t(getPokemonTypeLocaleKey(t)));
+      return {
+        label: typeName,
+        rightText: () => (pokemon.getTeraType() === t ? "*" : ""),
+        style: () => (pokemon.getTeraType() === t ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+        searchKey: `${typeName} ${PokemonType[t]}`,
+        onSelect: () => {
+          unlockTera();
+          pokemon.teraType = t;
+          pokemon.updateRenderNodeData();
+          onUpdated?.();
+        },
+      };
+    }),
+  ];
 }
 
 export function openPokemonTeraMenu(
@@ -1561,44 +2396,25 @@ export function openPokemonTeraMenu(
   pos: InlinePoint,
   onUpdated?: () => void,
 ): void {
-  const unlockTera = () => {
-    if (globalScene.gameData && !Object.hasOwn(globalScene.gameData.achvUnlocks, achvs.TERASTALLIZE.id)) {
-      globalScene.gameData.achvUnlocks[achvs.TERASTALLIZE.id] = Date.now();
-    }
-  };
   inlineMod.openMenu({
     pos,
     title: "Tera",
     searchable: true,
-    width: 148,
-    items: [
-      {
-        label: () => `Terastallized: ${pokemon.isTerastallized ? "ON" : "OFF"}`,
-        style: () => (pokemon.isTerastallized ? TextStyle.SUMMARY_GOLD : TextStyle.SUMMARY_BLUE),
-        onSelect: () => {
-          unlockTera();
-          pokemon.isTerastallized = !pokemon.isTerastallized;
-          pokemon.updateRenderNodeData();
-          onUpdated?.();
-        },
-      },
-      ...TERA_TYPES.map(t => {
-        const typeName = toTitleCase(i18next.t(getPokemonTypeLocaleKey(t)));
-        return {
-          label: typeName,
-          rightText: () => (pokemon.getTeraType() === t ? "*" : ""),
-          style: () => (pokemon.getTeraType() === t ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-          searchKey: `${typeName} ${PokemonType[t]}`,
-          onSelect: () => {
-            unlockTera();
-            pokemon.teraType = t;
-            pokemon.updateRenderNodeData();
-            onUpdated?.();
-          },
-        };
-      }),
-    ],
+    keepOpen: true,
+    items: buildTeraItems(pokemon, onUpdated),
   });
+}
+
+function buildPokeballItems(pokemon: Pokemon, onUpdated?: () => void): InlineMenuItem[] {
+  return getEnumValues(PokeballType).map(pb => ({
+    label: getPokeballName(pb),
+    rightText: () => (pokemon.pokeball === pb ? "*" : ""),
+    style: () => (pokemon.pokeball === pb ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+    onSelect: () => {
+      pokemon.pokeball = pb;
+      onUpdated?.();
+    },
+  }));
 }
 
 export function openPokemonPokeballPicker(
@@ -1606,22 +2422,38 @@ export function openPokemonPokeballPicker(
   pos: InlinePoint,
   onUpdated?: () => void,
 ): void {
-  const balls = getEnumValues(PokeballType);
   inlineMod.openMenu({
     pos,
     title: "Pokeball",
     searchable: false,
-    width: 138,
-    items: balls.map(pb => ({
-      label: getPokeballName(pb),
-      rightText: () => (pokemon.pokeball === pb ? "*" : ""),
-      style: () => (pokemon.pokeball === pb ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-      onSelect: () => {
-        pokemon.pokeball = pb;
-        onUpdated?.();
-      },
-    })),
+    keepOpen: false,
+    items: buildPokeballItems(pokemon, onUpdated),
   });
+}
+
+function buildSpeciesItems(pokemon: Pokemon, onUpdated?: () => void): InlineMenuItem[] {
+  const allSpecies = speciesDataRegistry.getAllSpecies();
+  return allSpecies.map(sp => ({
+    label: `#${sp.speciesId} ${sp.name}`,
+    rightText: () => (pokemon.species.speciesId === sp.speciesId ? "*" : ""),
+    style: () => (pokemon.species.speciesId === sp.speciesId ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+    searchKey: `${sp.speciesId} ${sp.name}`,
+    onSelect: async () => {
+      if (pokemon.species.speciesId === sp.speciesId) {
+        return;
+      }
+      pokemon.species = sp;
+      pokemon.formIndex = 0;
+      pokemon.abilityIndex = Math.min(pokemon.abilityIndex, Math.max(0, sp.getAbilityCount() - 1));
+      pokemon.generateName();
+      pokemon.exp = getLevelTotalExp(pokemon.level, sp.growthRate);
+      pokemon.calculateStats();
+      pokemon.hp = Math.min(pokemon.getMaxHp(), pokemon.hp);
+      pokemon.setScale(pokemon.getSpriteScale());
+      await refreshPokemonVisuals(pokemon, onUpdated);
+      globalScene.updateFieldScale?.();
+    },
+  }));
 }
 
 export function openPokemonSpeciesPicker(
@@ -1629,33 +2461,40 @@ export function openPokemonSpeciesPicker(
   pos: InlinePoint,
   onUpdated?: () => void,
 ): void {
-  const allSpecies = speciesDataRegistry.getAllSpecies();
   inlineMod.openMenu({
     pos,
     title: "Species",
     searchable: true,
-    width: 164,
-    items: allSpecies.map(sp => ({
-      label: `#${sp.speciesId} ${sp.name}`,
-      rightText: () => (pokemon.species.speciesId === sp.speciesId ? "*" : ""),
-      style: () => (pokemon.species.speciesId === sp.speciesId ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-      searchKey: `${sp.speciesId} ${sp.name}`,
+    keepOpen: false,
+    items: buildSpeciesItems(pokemon, onUpdated),
+  });
+}
+
+function buildFormItems(pokemon: Pokemon, onUpdated?: () => void): InlineMenuItem[] {
+  const forms = pokemon.species.forms;
+  if (!forms || forms.length <= 1) {
+    return [];
+  }
+  return forms.map((f, idx) => {
+    const formLabel = pokemon.species.getFormNameToDisplay(idx) || f.formName || f.formKey || `Form ${idx + 1}`;
+    return {
+      label: formLabel,
+      rightText: () => (pokemon.formIndex === idx ? "*" : ""),
+      style: () => (pokemon.formIndex === idx ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
       onSelect: async () => {
-        if (pokemon.species.speciesId === sp.speciesId) {
-          return;
-        }
-        pokemon.species = sp;
-        pokemon.formIndex = 0;
-        pokemon.abilityIndex = Math.min(pokemon.abilityIndex, Math.max(0, sp.getAbilityCount() - 1));
+        pokemon.formIndex = idx;
+        pokemon.abilityIndex = Math.min(
+          pokemon.abilityIndex,
+          Math.max(0, pokemon.getSpeciesForm(true).getAbilityCount() - 1),
+        );
         pokemon.generateName();
-        pokemon.exp = getLevelTotalExp(pokemon.level, sp.growthRate);
         pokemon.calculateStats();
         pokemon.hp = Math.min(pokemon.getMaxHp(), pokemon.hp);
         pokemon.setScale(pokemon.getSpriteScale());
         await refreshPokemonVisuals(pokemon, onUpdated);
         globalScene.updateFieldScale?.();
       },
-    })),
+    };
   });
 }
 
@@ -1664,47 +2503,71 @@ export function openPokemonFormPicker(
   pos: InlinePoint,
   onUpdated?: () => void,
 ): void {
-  const forms = pokemon.species.forms;
-  if (!forms || forms.length <= 1) {
+  const items = buildFormItems(pokemon, onUpdated);
+  if (!items.length) {
     return;
   }
   inlineMod.openMenu({
     pos,
     title: "Form",
-    searchable: forms.length > 8,
-    width: 156,
-    items: forms.map((f, idx) => {
-      const formLabel = pokemon.species.getFormNameToDisplay(idx) || f.formName || f.formKey || `Form ${idx + 1}`;
-      return {
-        label: formLabel,
-        rightText: () => (pokemon.formIndex === idx ? "*" : ""),
-        style: () => (pokemon.formIndex === idx ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-        onSelect: async () => {
-          pokemon.formIndex = idx;
-          pokemon.abilityIndex = Math.min(
-            pokemon.abilityIndex,
-            Math.max(0, pokemon.getSpeciesForm(true).getAbilityCount() - 1),
-          );
-          pokemon.generateName();
-          pokemon.calculateStats();
-          pokemon.hp = Math.min(pokemon.getMaxHp(), pokemon.hp);
-          pokemon.setScale(pokemon.getSpriteScale());
-          await refreshPokemonVisuals(pokemon, onUpdated);
-          globalScene.updateFieldScale?.();
-        },
-      };
-    }),
+    searchable: items.length > AUTO_SEARCH_THRESHOLD,
+    keepOpen: false,
+    items,
   });
 }
 
-export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+function buildSpeciesCandySpec(starterId: StarterSpeciesId, onUpdated?: () => void): Omit<InlineNumberConfig, "pos"> | null {
+  const sd = globalScene.gameData?.starterData[starterId];
+  if (!sd) {
+    return null;
+  }
+  return {
+    title: "Candies",
+    value: () => sd.candyCount,
+    min: 0,
+    max: MAX_SAFE_COUNT,
+    steps: [
+      { label: "0", setValue: 0 },
+      { label: "-10", delta: -10 },
+      { label: "+1", delta: 1 },
+      { label: "+10", delta: 10 },
+      { label: "+100", delta: 100 },
+    ],
+    onChange: val => {
+      sd.candyCount = val;
+      saveModSystemData();
+      onUpdated?.();
+    },
+  };
+}
 
+export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
   const items: InlineMenuItem[] = [
+    {
+      label: "HP",
+      rightText: () => `${pokemon.hp}/${pokemon.getMaxHp()}`,
+      submenu: () => ({ kind: "number", config: buildPokemonHpSpec(pokemon, onUpdated) }),
+    },
+    {
+      label: "Level",
+      rightText: () => `${pokemon.level}`,
+      submenu: () => ({ kind: "number", config: buildPokemonLevelSpec(pokemon, onUpdated) }),
+    },
     {
       label: "Shiny",
       rightText: () => describeShinyState(pokemon.shiny, pokemon.variant),
       style: () => (pokemon.shiny ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
       onSelect: () => cyclePokemonShiny(pokemon, false, onUpdated),
+      children: () =>
+        SHINY_OPTIONS.map(opt => ({
+          label: opt.label,
+          rightText: () => (pokemon.shiny === opt.shiny && (!opt.shiny || pokemon.variant === opt.variant) ? "*" : ""),
+          style: () =>
+            pokemon.shiny === opt.shiny && (!opt.shiny || pokemon.variant === opt.variant)
+              ? TextStyle.SUMMARY_GOLD
+              : TextStyle.WINDOW,
+          onSelect: () => setPokemonShinyState(pokemon, opt.shiny, opt.variant, false, onUpdated),
+        })),
     },
   ];
 
@@ -1714,74 +2577,181 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
       rightText: () => describeShinyState(pokemon.fusionShiny, pokemon.fusionVariant),
       style: () => (pokemon.fusionShiny ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
       onSelect: () => cyclePokemonShiny(pokemon, true, onUpdated),
+      children: () =>
+        SHINY_OPTIONS.map(opt => ({
+          label: opt.label,
+          rightText: () =>
+            pokemon.fusionShiny === opt.shiny && (!opt.shiny || pokemon.fusionVariant === opt.variant) ? "*" : "",
+          style: () =>
+            pokemon.fusionShiny === opt.shiny && (!opt.shiny || pokemon.fusionVariant === opt.variant)
+              ? TextStyle.SUMMARY_GOLD
+              : TextStyle.WINDOW,
+          onSelect: () => setPokemonShinyState(pokemon, opt.shiny, opt.variant, true, onUpdated),
+        })),
     });
   }
 
   items.push(
     {
-      label: "HP",
-      rightText: () => `${pokemon.hp}/${pokemon.getMaxHp()}`,
-      onSelect: () => openPokemonHpEditor(pokemon, pos, onUpdated),
-    },
-    {
-      label: "Level",
-      rightText: () => `${pokemon.level}`,
-      onSelect: () => openPokemonLevelEditor(pokemon, pos, onUpdated),
-    },
-    {
-      label: "Status",
-      rightText: () => (pokemon.status ? StatusEffect[pokemon.status.effect] : "NONE"),
-      onSelect: () => cyclePokemonStatus(pokemon, onUpdated),
-    },
-    {
       label: "Moves & PP",
-      rightText: () => `${pokemon.moveset.length}/4 >`,
-      onSelect: () => openPokemonMovesMenu(pokemon, pos, onUpdated),
+      rightText: () => `${pokemon.moveset.length}/4`,
+      children: () => buildPokemonMovesItems(pokemon, onUpdated),
     },
     {
       label: "IVs",
-      rightText: () => `${pokemon.ivs.reduce((a, b) => a + b, 0)}/186 >`,
-      onSelect: () => openPokemonIvsMenu(pokemon, pos, onUpdated),
+      rightText: () => `${pokemon.ivs.reduce((a, b) => a + b, 0)}/186`,
+      children: () => buildPokemonIvsItems(pokemon, onUpdated),
     },
     {
       label: "Stat Stages",
-      rightText: ">",
-      onSelect: () => openPokemonStagesMenu(pokemon, pos, onUpdated),
+      rightText: () => {
+        const active = BATTLE_STATS.filter(s => pokemon.getStatStage(s) !== 0).length;
+        return active ? `${active} set` : "0";
+      },
+      children: () => buildPokemonStagesItems(pokemon, onUpdated),
     },
     {
       label: "Ability",
       rightText: () => pokemon.getAbility(true).name,
-      onSelect: () => openPokemonAbilityPicker(pokemon, false, pos, onUpdated),
+      submenu: () => ({
+        kind: "menu",
+        config: {
+          title: "Ability",
+          searchable: true,
+          keepOpen: true,
+          items: buildAbilityItems(pokemon, false, onUpdated),
+        },
+      }),
     },
     {
       label: "Passive",
       rightText: () => (pokemon.hasPassive() ? pokemon.getPassiveAbility().name : "OFF"),
-      onSelect: () => openPokemonAbilityPicker(pokemon, true, pos, onUpdated),
+      submenu: () => ({
+        kind: "menu",
+        config: {
+          title: "Passive Ability",
+          searchable: true,
+          keepOpen: true,
+          items: buildAbilityItems(pokemon, true, onUpdated),
+        },
+      }),
     },
     {
       label: "Nature",
       rightText: () => getNatureName(pokemon.getNature(), false, true, true),
-      onSelect: () => openPokemonNaturePicker(pokemon, pos, onUpdated),
+      submenu: () => ({
+        kind: "menu",
+        config: {
+          title: "Nature",
+          searchable: true,
+          keepOpen: true,
+          items: buildNatureItems(pokemon, onUpdated),
+        },
+      }),
     },
     {
       label: "Tera",
       rightText: () =>
         `${toTitleCase(i18next.t(getPokemonTypeLocaleKey(pokemon.getTeraType())))}${pokemon.isTerastallized ? "*" : ""}`,
-      onSelect: () => openPokemonTeraMenu(pokemon, pos, onUpdated),
+      submenu: () => ({
+        kind: "menu",
+        config: {
+          title: "Tera",
+          searchable: true,
+          keepOpen: true,
+          items: buildTeraItems(pokemon, onUpdated),
+        },
+      }),
+    },
+    {
+      label: "Status",
+      rightText: () => (pokemon.status ? StatusEffect[pokemon.status.effect] : "NONE"),
+      onSelect: () => cyclePokemonStatus(pokemon, onUpdated),
+      children: () =>
+        STATUS_CYCLE.map(eff => ({
+          label: StatusEffect[eff],
+          rightText: () => ((pokemon.status?.effect ?? StatusEffect.NONE) === eff ? "*" : ""),
+          style: () => ((pokemon.status?.effect ?? StatusEffect.NONE) === eff ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+          onSelect: () => setPokemonStatus(pokemon, eff, onUpdated),
+        })),
+    },
+    {
+      label: "Species",
+      rightText: () => pokemon.species.name,
+      submenu: () => ({
+        kind: "menu",
+        config: {
+          title: "Species",
+          searchable: true,
+          keepOpen: true,
+          items: buildSpeciesItems(pokemon, onUpdated),
+        },
+      }),
+    },
+    {
+      label: "Form",
+      rightText: () => {
+        const forms = pokemon.species.forms;
+        if (!forms || forms.length <= 1) {
+          return "None";
+        }
+        const f = forms[pokemon.formIndex];
+        return pokemon.species.getFormNameToDisplay(pokemon.formIndex) || f?.formName || f?.formKey || `#${pokemon.formIndex + 1}`;
+      },
+      submenu: () => {
+        const formItems = buildFormItems(pokemon, onUpdated);
+        if (!formItems.length) {
+          return null;
+        }
+        return {
+          kind: "menu",
+          config: {
+            title: "Form",
+            searchable: formItems.length > AUTO_SEARCH_THRESHOLD,
+            keepOpen: true,
+            items: formItems,
+          },
+        };
+      },
     },
     {
       label: "Gender",
       rightText: () => Gender[pokemon.gender] ?? "NONE",
       onSelect: () => cyclePokemonGender(pokemon, onUpdated),
+      children: () =>
+        [Gender.MALE, Gender.FEMALE, Gender.GENDERLESS].map(g => ({
+          label: toTitleCase(Gender[g] ?? "None"),
+          rightText: () => (pokemon.gender === g ? "*" : ""),
+          style: () => (pokemon.gender === g ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+          onSelect: () => {
+            pokemon.gender = g;
+            refreshPokemonVisuals(pokemon, onUpdated);
+          },
+        })),
+    },
+    {
+      label: "Pokeball",
+      rightText: () => getPokeballName(pokemon.pokeball),
+      children: () => buildPokeballItems(pokemon, onUpdated),
+    },
+    {
+      label: "Nickname",
+      rightText: () => pokemon.getNameToRender({ useIllusion: false }),
+      submenu: () => ({ kind: "text", config: buildPokemonNameSpec(pokemon, onUpdated) }),
+    },
+    {
+      label: "EXP",
+      rightText: () => `${pokemon.exp}`,
+      submenu: () => ({ kind: "number", config: buildPokemonExpSpec(pokemon, onUpdated) }),
     },
     {
       label: "Friendship",
       rightText: () => `${pokemon.friendship ?? 0}`,
-      onSelect: () =>
-        inlineMod.openNumber({
-          pos,
+      submenu: () => ({
+        kind: "number",
+        config: {
           title: "Friendship",
-          value: pokemon.friendship ?? 0,
+          value: () => pokemon.friendship ?? 0,
           min: 0,
           max: MAX_FRIENDSHIP,
           steps: [
@@ -1794,7 +2764,8 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
             pokemon.friendship = val;
             onUpdated?.();
           },
-        }),
+        },
+      }),
     },
     {
       label: "Pokerus",
@@ -1807,26 +2778,14 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
     },
   );
 
-  if (pokemon.species.forms && pokemon.species.forms.length > 1) {
-    items.push({
-      label: "Form",
-      rightText: ">",
-      onSelect: () => openPokemonFormPicker(pokemon, pos, onUpdated),
-    });
-  }
-
-  items.push({
-    label: "Species",
-    rightText: () => pokemon.species.name,
-    onSelect: () => openPokemonSpeciesPicker(pokemon, pos, onUpdated),
-  });
-
   if (pokemon.isPlayer() && globalScene.gameData) {
-    const rootId = pokemon.species.getRootSpeciesId();
     items.push({
       label: "Candies",
-      rightText: () => `x${globalScene.gameData.starterData[rootId]?.candyCount ?? 0}`,
-      onSelect: () => openSpeciesCandyEditor(rootId, pos, onUpdated),
+      rightText: () => `x${globalScene.gameData.starterData[pokemon.species.getRootSpeciesId()]?.candyCount ?? 0}`,
+      submenu: () => {
+        const spec = buildSpeciesCandySpec(pokemon.species.getRootSpeciesId(), onUpdated);
+        return spec ? { kind: "number", config: spec } : null;
+      },
     });
   }
 
@@ -1835,11 +2794,11 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
     items.push({
       label: "Boss Bars",
       rightText: () => `${enemy.bossSegments || 0}`,
-      onSelect: () =>
-        inlineMod.openNumber({
-          pos,
+      submenu: () => ({
+        kind: "number",
+        config: {
           title: "Boss Bars",
-          value: enemy.bossSegments || 0,
+          value: () => enemy.bossSegments || 0,
           min: 0,
           max: 10,
           steps: [
@@ -1856,7 +2815,8 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
             enemy.updateInfo(true);
             onUpdated?.();
           },
-        }),
+        },
+      }),
     });
   }
 
@@ -1864,7 +2824,7 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
     pos,
     title: pokemon.getNameToRender({ prependFormName: false }),
     searchable: false,
-    width: 162,
+    keepOpen: true,
     items,
   });
 }
@@ -1874,29 +2834,10 @@ export function openSpeciesCandyEditor(
   pos: InlinePoint,
   onUpdated?: () => void,
 ): void {
-  const sd = globalScene.gameData?.starterData[starterId];
-  if (!sd) {
-    return;
+  const spec = buildSpeciesCandySpec(starterId, onUpdated);
+  if (spec) {
+    inlineMod.openNumber({ pos, ...spec });
   }
-  inlineMod.openNumber({
-    pos,
-    title: "Candies",
-    value: sd.candyCount,
-    min: 0,
-    max: MAX_SAFE_COUNT,
-    steps: [
-      { label: "0", setValue: 0 },
-      { label: "-10", delta: -10 },
-      { label: "+1", delta: 1 },
-      { label: "+10", delta: 10 },
-      { label: "+100", delta: 100 },
-    ],
-    onChange: val => {
-      sd.candyCount = val;
-      saveModSystemData();
-      onUpdated?.();
-    },
-  });
 }
 
 export function toggleStarterEggMove(

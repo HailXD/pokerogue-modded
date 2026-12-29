@@ -3,6 +3,7 @@ import { Button } from "#enums/buttons";
 import { TextStyle } from "#enums/text-style";
 import { UiMode } from "#enums/ui-mode";
 import type { OptionSelectItem, OptionSelectModeConfig, UIOptionSelectItem } from "#types/ui-types";
+import { isInlineModOpen } from "#ui/inline-mod";
 import { MessageUiHandler } from "#ui/message-ui-handler";
 import { ScrollBar } from "#ui/scroll-bar";
 import { addBBCodeTextObject, getBBCodeFrag, getTextStyleOptions } from "#ui/text";
@@ -40,6 +41,7 @@ export abstract class BaseOptionSelectUiHandler<T extends OptionSelectItem> exte
 
   private repeatInput = false;
   private maxIconWidth = 0;
+  private wheelBound = false;
 
   protected fullyInitialized: boolean;
 
@@ -93,6 +95,34 @@ export abstract class BaseOptionSelectUiHandler<T extends OptionSelectItem> exte
       .setOrigin(0)
       .setName("text-option-select");
     this.optionSelectContainer.add(this.optionSelectText);
+
+    if (!this.wheelBound && typeof window !== "undefined") {
+      this.wheelBound = true;
+      window.addEventListener(
+        "wheel",
+        e => {
+          if (
+            isInlineModOpen()
+            || !this.active
+            || !this.optionSelectContainer?.visible
+            || this.blockInput
+            || this.options.length <= this.maxOptions
+            || !e.deltaY
+          ) {
+            return;
+          }
+          const next = Phaser.Math.Clamp(
+            this.scrollCursor + (e.deltaY > 0 ? 1 : -1),
+            0,
+            this.options.length - this.maxOptions,
+          );
+          if (next !== this.scrollCursor) {
+            this.setScrollCursor(next);
+          }
+        },
+        { passive: true },
+      );
+    }
 
     this.setCursor(0);
   }
@@ -203,7 +233,21 @@ export abstract class BaseOptionSelectUiHandler<T extends OptionSelectItem> exte
     this.optionSelectBg.setSize(bgWidth, bgHeight);
     this.optionSelectBg
       .setInteractive(new Phaser.Geom.Rectangle(0, 0, bgWidth, bgHeight), Phaser.Geom.Rectangle.Contains)
+      .off("pointermove")
       .off("pointerdown")
+      .on("pointermove", (_p: Phaser.Input.Pointer, _lx: number, localY: number) => {
+        if (this.blockInput) {
+          return;
+        }
+        const rowHeight = 114 * this.scale - 3;
+        const row = Math.floor((localY - 42 * this.scale) / rowHeight);
+        if (row >= 0 && row < this.maxOptions && row !== this.cursor) {
+          const targetOpt = this.options.at(this.scrollCursor + row);
+          if (targetOpt?.selectable) {
+            this.setCursor(row);
+          }
+        }
+      })
       .on(
         "pointerdown",
         (_p: Phaser.Input.Pointer, _lx: number, localY: number, event: Phaser.Types.Input.EventData) => {

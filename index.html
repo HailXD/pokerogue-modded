@@ -26,6 +26,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 	<meta property="twitter:image" content="https://pokerogue.net/logo512.png" />
 	<meta property="twitter:card" content="summary" />
 	<meta property="twitter:url" content="https://pokerogue.net" />
+	<link rel="icon" href="data:," />
 	<link rel="apple-touch-icon" href="./logo512.png" />
 	<link rel="shortcut icon" type="image/png" href="./logo512.png" />
 	<link rel="canonical" href="https://pokerogue.net" />
@@ -41,7 +42,9 @@ SPDX-License-Identifier: AGPL-3.0-only
 			src: url('./fonts/pkmnems.ttf') format('truetype');
 		}
 	</style>
+	<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spline+Sans:wght@400;500;600&display=swap" />
 	<link rel="stylesheet" type="text/css" href="./index.css" />
+	<link rel="stylesheet" type="text/css" href="./mod-menu.css" />
 	<link rel="manifest" href="./manifest.webmanifest">
   <script>
     if ("serviceWorker" in navigator) {
@@ -66,6 +69,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 <body>
 	<div id="app"></div>
+	<div id="modMenuRoot"></div>
 	<div id="touchControls">
 		<div class="left">
 			<div id="control-group-dpad" class="control-group control-group-dpad">

@@ -46,6 +46,7 @@ import Phaser from "phaser";
 import type BBCodeText from "phaser4-rex-plugins/plugins/bbcodetext";
 
 export interface StarterSummaryModHooks {
+  onOpenQuickMod: (pos: InlinePoint) => void;
   onRefresh: () => void;
   onFullRefresh: () => void;
   onCycleShiny: () => void;
@@ -274,14 +275,9 @@ export class StarterSummary extends Phaser.GameObjects.Container {
       }
     });
 
-    bindModTap(this.pokemonSprite, () => {
-      if (!this.speciesId) {
-        return;
-      }
-      if (!globalScene.gameData.dexData[this.speciesId]?.caughtAttr) {
-        unlockStarterSpecies(this.speciesId, false, () => this.modHooks?.onFullRefresh());
-      } else {
-        this.modHooks?.onCycleShiny();
+    bindModTap(this.pokemonSprite, pos => {
+      if (this.speciesId) {
+        this.modHooks?.onOpenQuickMod(pos);
       }
     });
 

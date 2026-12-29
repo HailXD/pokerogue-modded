@@ -45,7 +45,6 @@ import { Gender } from "#data/gender";
 import type { SpeciesFormChange } from "#data/pokemon-forms";
 import type { PokemonSpecies, PokemonSpeciesFilter } from "#data/pokemon-species";
 import { DelayedAttackTag } from "#data/positional-tags/positional-tag";
-import { getTerrainName, TerrainType } from "#data/terrain";
 import { getTypeRgb } from "#data/type";
 import { BattleType } from "#enums/battle-type";
 import type { BattlerIndex } from "#enums/battler-index";
@@ -74,7 +73,6 @@ import { TrainerVariant } from "#enums/trainer-variant";
 import type { UiWindowStyle } from "#enums/ui-window-style";
 import { UiMode } from "#enums/ui-mode";
 import { VolumeSetting } from "#enums/volume-setting";
-import { WeatherType } from "#enums/weather-type";
 import { NewArenaEvent } from "#events/battle-scene";
 import { Arena, getBiomeAssetRequests, getBiomeKey } from "#field/arena";
 import { ArenaBase } from "#field/arena-base";
@@ -147,9 +145,8 @@ import {
   bindModTap,
   bindTextTap,
   inlineMod,
-  openBiomePicker,
+  openBattleQuickMod,
   openMoneyEditor,
-  openWaveEditor,
 } from "#ui/inline-mod";
 import { PartyExpBar } from "#ui/party-exp-bar";
 import { PokeballTray } from "#ui/pokeball-tray";
@@ -176,7 +173,7 @@ import { getEnumValues } from "#utils/enums";
 import { cachedFetch } from "#utils/fetch-utils";
 import { getModifierPoolForType, getModifierType } from "#utils/modifier-utils";
 import { decodeNickname } from "#utils/pokemon-utils";
-import { capitalizeFirstLetterOnly, toCamelCase } from "#utils/strings";
+import { capitalizeFirstLetterOnly } from "#utils/strings";
 import i18next from "i18next";
 import Phaser from "phaser";
 
@@ -644,17 +641,7 @@ export class BattleScene extends SceneBase {
       .setVisible(false);
 
     bindTextTap(this.biomeWaveText, pos => {
-      const txt = this.biomeWaveText.text;
-      const sepIdx = txt.lastIndexOf(" - ");
-      if (sepIdx > -1 && txt.length > 0) {
-        const wavePartRatio = (txt.length - sepIdx) / txt.length;
-        const splitX = this.biomeWaveText.x - this.biomeWaveText.displayWidth * wavePartRatio;
-        if (pos.x < splitX) {
-          openBiomePicker(pos);
-          return;
-        }
-      }
-      openWaveEditor(pos);
+      openBattleQuickMod(pos);
     });
 
     bindTextTap(this.moneyText, pos => {
@@ -709,31 +696,7 @@ export class BattleScene extends SceneBase {
       if (!this.arena || !this.currentBattle || this.ui?.mode !== UiMode.COMMAND || pos.y >= this.scaledCanvas.height - 48) {
         return;
       }
-      const arena = this.arena;
-      const sky = pos.y < (this.scaledCanvas.height - 48) / 2;
-      inlineMod.openMenu({
-        pos,
-        searchable: false,
-        items: sky
-          ? getEnumValues(WeatherType).map(type => ({
-              label: type === WeatherType.NONE ? "—" : i18next.t(`arenaFlyout:${toCamelCase(WeatherType[type])}`),
-              rightText: type === arena.weatherType ? "*" : "",
-              onSelect: () => {
-                if (type !== arena.weatherType && !arena.trySetWeather(type)) {
-                  this.ui.playError();
-                }
-              },
-            }))
-          : getEnumValues(TerrainType).map(type => ({
-              label: getTerrainName(type) || "—",
-              rightText: type === arena.terrainType ? "*" : "",
-              onSelect: () => {
-                if (type !== arena.terrainType && !arena.trySetTerrain(type)) {
-                  this.ui.playError();
-                }
-              },
-            })),
-      });
+      openBattleQuickMod(pos);
     });
 
     this.arenaFlyout = new ArenaFlyout();
