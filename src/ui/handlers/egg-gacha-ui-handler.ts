@@ -10,8 +10,9 @@ import { EggTier } from "#enums/egg-type";
 import { GachaType } from "#enums/gacha-types";
 import { TextStyle } from "#enums/text-style";
 import { VoucherType } from "#enums/voucher-type";
-import { getVoucherTypeIcon } from "#system/voucher";
+import { getVoucherTypeIcon, getVoucherTypeName } from "#system/voucher";
 import type { ShowTextOptions } from "#types/ui-types";
+import { bindModTap, inlineMod, saveModSystemData } from "#ui/inline-mod";
 import { MessageUiHandler } from "#ui/message-ui-handler";
 import { addTextObject, getEggTierTextTint, getTextStyleOptions } from "#ui/text";
 import { addWindow } from "#ui/ui-theme";
@@ -55,6 +56,12 @@ export class EggGachaUiHandler extends MessageUiHandler {
     const gachaContainer = globalScene.add.container(180 * gachaType, 18);
 
     const gacha = globalScene.add.sprite(0, 0, `gacha_${gachaTypeKey}`).setOrigin(0);
+    bindModTap(gacha, () => {
+      if (!this.transitioning && this.gachaCursor !== gachaType) {
+        this.setGachaCursor(gachaType);
+        this.getUi().playSelect();
+      }
+    });
 
     const gachaUnderlay = globalScene.add.sprite(115, 80, `gacha_underlay_${gachaTypeKey}`).setOrigin(0);
 
@@ -274,6 +281,18 @@ export class EggGachaUiHandler extends MessageUiHandler {
     );
 
     this.eggGachaOptionSelectBg = addWindow(0, 0, eggGachaOptionSelectWidth, 16 + 576 * this.scale).setOrigin(1);
+    bindModTap(this.eggGachaOptionSelectBg, (_pos, pointer) => {
+      if (this.transitioning || !this.eggGachaOptionsContainer.visible) {
+        return;
+      }
+      const scaleY = globalScene.game.canvas.height / globalScene.scaledCanvas.height;
+      const topY = 148 - this.eggGachaOptionSelectBg.height + 9;
+      const row = Math.floor((pointer.y / scaleY - topY) / (96 * this.scale));
+      if (row >= 0 && row <= 5) {
+        this.setCursor(row);
+        this.processInput(Button.ACTION);
+      }
+    });
     this.eggGachaOptionsContainer = globalScene.add
       .container(globalScene.scaledCanvas.width, 148)
       .add(this.eggGachaOptionSelectBg);
@@ -298,6 +317,30 @@ export class EggGachaUiHandler extends MessageUiHandler {
       const container = globalScene.add.container(globalScene.scaledCanvas.width - 56 * voucher, 0);
 
       const voucherBg = addWindow(0, 0, 56, 22).setOrigin(1, 0);
+      bindModTap(voucherBg, pos => {
+        if (this.transitioning) {
+          return;
+        }
+        inlineMod.openNumber({
+          pos,
+          title: getVoucherTypeName(voucher),
+          value: globalScene.gameData.voucherCounts[voucher] ?? 0,
+          min: 0,
+          max: 999999,
+          steps: [
+            { label: "0", setValue: 0 },
+            { label: "-10", delta: -10 },
+            { label: "+1", delta: 1 },
+            { label: "+10", delta: 10 },
+            { label: "+100", delta: 100 },
+          ],
+          onChange: val => {
+            globalScene.gameData.voucherCounts[voucher] = val;
+            this.updateVoucherCounts();
+            saveModSystemData();
+          },
+        });
+      });
       container.add(voucherBg);
 
       const countLabel = addTextObject(-48, 3, "0", TextStyle.WINDOW).setOrigin(0);

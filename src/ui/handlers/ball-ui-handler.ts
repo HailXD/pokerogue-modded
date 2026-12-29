@@ -5,11 +5,13 @@ import { Command } from "#enums/command";
 import { TextStyle } from "#enums/text-style";
 import { UiMode } from "#enums/ui-mode";
 import type { CommandPhase } from "#phases/command-phase";
+import { bindModTap, bindTextTap, inlineMod } from "#ui/inline-mod";
 import { addTextObject, getTextStyleOptions } from "#ui/text";
 import { UiHandler } from "#ui/ui-handler";
 import { addWindow } from "#ui/ui-theme";
 import { fixedInt } from "#utils/common";
 import i18next from "i18next";
+import Phaser from "phaser";
 
 export class BallUiHandler extends UiHandler {
   private pokeballSelectContainer: Phaser.GameObjects.Container;
@@ -53,8 +55,19 @@ export class BallUiHandler extends UiHandler {
         .image(0, 0, "pb", getPokeballAtlasKey(pb))
         .setScale(this.scale * 6)
         .setPositionRelative(this.pokeballSelectBg, 24, 7 + (48 + pb * 96) * this.scale);
+      bindModTap(ballImage, pos => this.openBallCountEditor(pb, pos));
       this.pokeballImages.push(ballImage);
     }
+    bindTextTap(this.countsText, (pos, pointer) => {
+      const scaleY = globalScene.game.canvas.height / globalScene.scaledCanvas.height;
+      const topScreenY = globalScene.scaledCanvas.height + this.pokeballSelectContainer.y - this.pokeballSelectBg.height + 9;
+      const row = Phaser.Math.Clamp(
+        Math.floor((pointer.y / scaleY - topScreenY) / (96 * this.scale)),
+        0,
+        this.pokeballImages.length - 1,
+      );
+      this.openBallCountEditor(row, pos);
+    });
     this.optionsText
       .setOrigin(0)
       .setPositionRelative(this.pokeballSelectBg, 36, 9)
@@ -137,6 +150,28 @@ export class BallUiHandler extends UiHandler {
         .join("\n"),
     );
     this.updateLayout();
+  }
+
+  private openBallCountEditor(pb: number, pos: { x: number; y: number }): void {
+    inlineMod.openNumber({
+      pos,
+      title: getPokeballName(pb),
+      value: globalScene.pokeballCounts[pb] ?? 0,
+      min: 0,
+      max: 999,
+      steps: [
+        { label: "0", setValue: 0 },
+        { label: "-1", delta: -1 },
+        { label: "+1", delta: 1 },
+        { label: "+10", delta: 10 },
+        { label: "+99", delta: 99 },
+      ],
+      onChange: val => {
+        globalScene.pokeballCounts[pb] = val;
+        this.setCursor(pb);
+        this.updateCounts();
+      },
+    });
   }
 
   private updateLayout() {

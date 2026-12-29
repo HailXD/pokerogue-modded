@@ -32,6 +32,7 @@ import { GameStatsUiHandler } from "#ui/game-stats-ui-handler";
 import { GamepadBindingUiHandler } from "#ui/gamepad-binding-ui-handler";
 import { SettingsGamepadUiHandler } from "#ui/gamepad-settings-ui-handler";
 import { GeneralSettingsUiHandler } from "#ui/general-settings-ui-handler";
+import { closeInlineMod, isInlineModOpen, processInlineModInput } from "#ui/inline-mod";
 import { KeyboardBindingUiHandler } from "#ui/keyboard-binding-ui-handler";
 import { SettingsKeyboardUiHandler } from "#ui/keyboard-settings-ui-handler";
 import { LoadingModalUiHandler } from "#ui/loading-modal-ui-handler";
@@ -260,7 +261,7 @@ export class UI extends Phaser.GameObjects.Container {
   }
 
   public processInfoButton(pressed: boolean) {
-    if (this.overlayActive) {
+    if (isInlineModOpen() || this.overlayActive) {
       return false;
     }
 
@@ -278,6 +279,10 @@ export class UI extends Phaser.GameObjects.Container {
    * @returns true if the input attempt succeeds
    */
   public processInput(button: Button): boolean {
+    if (isInlineModOpen()) {
+      return processInlineModInput(button);
+    }
+
     if (this.overlayActive) {
       return false;
     }
@@ -538,6 +543,7 @@ export class UI extends Phaser.GameObjects.Container {
         return;
       }
       const doSetMode = () => {
+        closeInlineMod();
         if (this._mode !== mode) {
           if (clear) {
             this.getHandler().clear();
@@ -604,6 +610,7 @@ export class UI extends Phaser.GameObjects.Container {
       const lastMode = this._mode;
 
       const doRevertMode = () => {
+        closeInlineMod();
         this.getHandler().clear();
         this._mode = this._modeChain.pop()!; // TODO: is this bang correct?
         globalScene.updateGameInfo();

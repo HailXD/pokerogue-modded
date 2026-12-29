@@ -8,6 +8,7 @@ import { ScrollBar } from "#ui/scroll-bar";
 import { addBBCodeTextObject, getBBCodeFrag, getTextStyleOptions } from "#ui/text";
 import { addWindow } from "#ui/ui-theme";
 import { fixedInt } from "#utils/common";
+import Phaser from "phaser";
 import type BBCodeText from "phaser4-rex-plugins/plugins/gameobjects/tagtext/bbcodetext/BBCodeText";
 
 const SCROLLBAR_PADDING = 5;
@@ -200,6 +201,24 @@ export abstract class BaseOptionSelectUiHandler<T extends OptionSelectItem> exte
     );
 
     this.optionSelectBg.setSize(bgWidth, bgHeight);
+    this.optionSelectBg
+      .setInteractive(new Phaser.Geom.Rectangle(0, 0, bgWidth, bgHeight), Phaser.Geom.Rectangle.Contains)
+      .off("pointerdown")
+      .on(
+        "pointerdown",
+        (_p: Phaser.Input.Pointer, _lx: number, localY: number, event: Phaser.Types.Input.EventData) => {
+          event?.stopPropagation();
+          const rowHeight = 114 * this.scale - 3;
+          const row = Math.floor((localY - 42 * this.scale) / rowHeight);
+          if (row >= 0 && row < this.maxOptions) {
+            const targetOpt = this.options.at(this.scrollCursor + row);
+            if (targetOpt?.selectable) {
+              this.setCursor(row);
+              this.processInput(Button.ACTION);
+            }
+          }
+        },
+      );
 
     if (this.cursorObj) {
       this.updateCursorPlacement();
@@ -406,6 +425,11 @@ export abstract class BaseOptionSelectUiHandler<T extends OptionSelectItem> exte
       if (option?.handler()) {
         if (!option.keepOpen) {
           this.clear();
+        } else {
+          option.initialized = false;
+          option.displayLabel = option.label;
+          this.getOptionsMaxWidth([option]);
+          this.displayCurrentOptions(true);
         }
         playSound = !option.noSoundEffects && !!option.selectable;
       } else {

@@ -7,6 +7,7 @@ import { Stat } from "#enums/stat";
 import type { PlayerPokemon } from "#field/pokemon";
 import type { BattleInfoParamList } from "#ui/battle-info";
 import { BattleInfo } from "#ui/battle-info";
+import { bindModTap, openPokemonHpEditor, openPokemonLevelEditor } from "#ui/inline-mod";
 import { getLocalizedSpriteKey } from "#utils/common";
 import Phaser from "phaser";
 
@@ -92,6 +93,21 @@ export class PlayerBattleInfo extends BattleInfo {
     this.expBarLabel = expBarLabel;
     this.expBar = expBar;
     this.expBarOffset = 0; // was the mask setup
+
+    bindModTap(
+      this.hpNumbersContainer,
+      pos => {
+        if (this.pokemonRef) {
+          openPokemonHpEditor(this.pokemonRef, pos);
+        }
+      },
+      new Phaser.Geom.Rectangle(-56, -6, 60, 14),
+    );
+    bindModTap(this.expBarLabel, pos => {
+      if (this.pokemonRef) {
+        openPokemonLevelEditor(this.pokemonRef, pos);
+      }
+    });
   }
 
   override initInfo(pokemon: PlayerPokemon): void {

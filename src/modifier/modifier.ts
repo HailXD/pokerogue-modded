@@ -42,6 +42,7 @@ import type {
   TmModifierType,
 } from "#modifiers/modifier-type";
 import type { ModifierInstanceMap, ModifierString } from "#types/modifier-types";
+import { bindModTap, inlineMod } from "#ui/inline-mod";
 import { addTextObject } from "#ui/text";
 import { hslToHex } from "#utils/color-utils";
 import { BooleanHolder, NumberHolder, randSeedFloat, toDmgValue } from "#utils/common";
@@ -114,6 +115,40 @@ export class ModifierBar extends Phaser.GameObjects.Container {
           this.updateModifierOverflowVisibility(false);
         }
       });
+      bindModTap(
+        icon,
+        pos => {
+          inlineMod.openNumber({
+            pos,
+            title: modifier.type.name,
+            value: modifier.stackCount,
+            min: 0,
+            max: 999,
+            steps: [
+              { label: "DEL", setValue: 0 },
+              { label: "-1", delta: -1 },
+              { label: "+1", delta: 1 },
+              { label: "+5", delta: 5 },
+              { label: "MAX", setValue: Math.max(modifier.getMaxStackCount(), 99) },
+            ],
+            onChange: val => {
+              if (val <= 0) {
+                globalScene.removeModifier(modifier, !this.player);
+                inlineMod.close(false);
+              } else {
+                modifier.stackCount = val;
+              }
+              globalScene.updateModifiers(this.player, true);
+              const party = this.player ? globalScene.getPlayerParty() : globalScene.getEnemyParty();
+              for (const p of party) {
+                p.calculateStats();
+                p.updateInfo(true);
+              }
+            },
+          });
+        },
+        new Phaser.Geom.Rectangle(0, 0, 32, 24),
+      );
     });
 
     for (const icon of this.getAll()) {

@@ -25,8 +25,8 @@ import { Challenges } from "#enums/challenges";
 import { DexAttr } from "#enums/dex-attr";
 import { DropDownColumn } from "#enums/drop-down-column";
 import { GameModes } from "#enums/game-modes";
-import type { MoveId } from "#enums/move-id";
-import type { Nature } from "#enums/nature";
+import { MoveId } from "#enums/move-id";
+import { Nature } from "#enums/nature";
 import { Passive as PassiveAttr } from "#enums/passive";
 import { PokemonIconAnimMode } from "#enums/pokemon-icon-anim-mode";
 import { PokemonType } from "#enums/pokemon-type";
@@ -57,6 +57,13 @@ import type {
 } from "#types/ui-types";
 import { DropDown, DropDownLabel, DropDownOption, DropDownState, DropDownType, SortCriteria } from "#ui/dropdown";
 import { FilterBar } from "#ui/filter-bar";
+import {
+  bindModTap,
+  bindTextTap,
+  inlineMod,
+  saveModSystemData,
+  unlockStarterSpecies,
+} from "#ui/inline-mod";
 import { MessageUiHandler } from "#ui/message-ui-handler";
 import { MoveInfoOverlay } from "#ui/move-info-overlay";
 import { PokemonIconAnimHelper } from "#ui/pokemon-icon-anim-helper";
@@ -77,6 +84,7 @@ import {
   isUpgradeAnimationEnabled,
   isUpgradeIconEnabled,
   isValueReductionAvailable,
+  setCustomRunValueLimit,
   sortStarterSpecies,
 } from "#ui/starter-select-ui-utils";
 import { StarterSummary } from "#ui/starter-summary";
@@ -86,7 +94,10 @@ import { checkStarterValidForChallenge } from "#utils/challenge-utils";
 import { argbFromRgba, rgbHexToRgba } from "#utils/color-utils";
 import { fixedInt, getLocalizedSpriteKey } from "#utils/common";
 import { deepCopy, loadStarterPreferences, saveStarterPreferences } from "#utils/data";
+import { getEnumValues } from "#utils/enums";
+import { getPokemonTypeLocaleKey } from "#utils/i18n";
 import { getPokerusStarters, getStarterColors } from "#utils/pokemon-utils";
+import { toTitleCase } from "#utils/strings";
 import i18next from "i18next";
 import type { GameObjects } from "phaser";
 import Phaser from "phaser";
@@ -293,11 +304,55 @@ export class StarterSelectUiHandler extends MessageUiHandler {
         .setVisible(false)
         .setPosition(pos.x, pos.y);
       this.iconAnimHandler.addOrUpdate(starterContainer.icon, PokemonIconAnimMode.NONE);
+      bindTextTap(starterContainer.label, () => {
+        const sid = starterContainer.species?.speciesId as StarterSpeciesId | undefined;
+        if (!sid) {
+          return;
+        }
+        const sd = globalScene.gameData.starterData[sid];
+        sd.valueReduction = (sd.valueReduction + 1) % (VALUE_REDUCTION_MAX + 1);
+        saveModSystemData();
+        this.updateStarterValueLabel(starterContainer);
+        this.updateCandyUpgradeDisplay(starterContainer);
+        this.tryUpdateValue();
+        this.getUi().playSelect();
+      });
+      bindModTap(
+        starterContainer,
+        () => {
+          const sid = starterContainer.species?.speciesId as StarterSpeciesId | undefined;
+          if (!sid || !starterContainer.visible) {
+            return;
+          }
+          if (this.filterMode) {
+            this.setFilterMode(false);
+          }
+          this.partyCursorObj.setVisible(false);
+          this.startCursorObj.setVisible(false);
+          this.randomCursorObj.setVisible(false);
+          this.cursorObj.setVisible(true);
+          if (this.cursor !== i) {
+            this.setCursor(i);
+            this.getUi().playSelect();
+            return;
+          }
+          if (!globalScene.gameData.dexData[sid]?.caughtAttr) {
+            unlockStarterSpecies(sid, false, () => {
+              this.updateScroll();
+              this.setStarter(sid);
+            });
+          } else {
+            this.openPokemonMenu();
+          }
+        },
+        new Phaser.Geom.Rectangle(0, 0, 18, 17),
+      );
       this.starterContainers.push(starterContainer);
       starterBoxContainer.add(starterContainer);
     }
 
     this.starterSummary = new StarterSummary(0, 0);
+    this.setupStarterSummaryModHooks();
 
     this.instructionsContainer = new StarterSelectInstructionsContainer(0, 0);
 
@@ -515,6 +570,33 @@ export class StarterSelectUiHandler extends MessageUiHandler {
       0.5,
       0,
     );
+    bindTextTap(this.valueLimitLabel, pos => {
+      inlineMod.openNumber({
+        pos,
+        title: "Max Cost",
+        value: getRunValueLimit(),
+        min: 1,
+        max: 999,
+        steps: [
+          { label: "10", setValue: 10 },
+          { label: "15", setValue: 15 },
+          { label: "30", setValue: 30 },
+          { label: "99", setValue: 99 },
+          {
+            label: "RST",
+            action: () => {
+              setCustomRunValueLimit(null);
+              this.tryUpdateValue();
+              return getRunValueLimit();
+            },
+          },
+        ],
+        onChange: val => {
+          setCustomRunValueLimit(val);
+          this.tryUpdateValue();
+        },
+      });
+    });
 
     const startLabel = addTextObject(
       teamWindowX + 17,
@@ -522,6 +604,9 @@ export class StarterSelectUiHandler extends MessageUiHandler {
       i18next.t("common:start"),
       TextStyle.TOOLTIP_CONTENT,
     ).setOrigin(0.5, 0);
+    bindTextTap(startLabel, () => {
+      this.tryStart(true);
+    });
 
     this.startCursorObj = globalScene.add
       .nineslice(teamWindowX + 4, 160, "select_cursor", undefined, 26, 15, 6, 6, 6, 6)
@@ -553,6 +638,12 @@ export class StarterSelectUiHandler extends MessageUiHandler {
         .setScale(0.5)
         .setOrigin(0)
         .setFrame("unknown");
+      bindModTap(icon, () => {
+        if (i < this.partyStarterIds.length) {
+          this.popPartyStarter(i);
+          this.getUi().playSelect();
+        }
+      });
       this.iconAnimHandler.addOrUpdate(icon, PokemonIconAnimMode.PASSIVE);
       this.partyIcons.push(icon);
     }
@@ -3325,6 +3416,214 @@ export class StarterSelectUiHandler extends MessageUiHandler {
   public clearStarterPreferences(): void {
     this.starterPreferences = {} as AllStarterPreferences;
     this.originalStarterPreferences = {} as AllStarterPreferences;
+  }
+
+  private setupStarterSummaryModHooks(): void {
+    this.starterSummary.bindModHooks({
+      onRefresh: () => {
+        if (this.lastStarterId) {
+          this.starterSummary.setStarter(this.lastStarterId, this.starterPreferences[this.lastStarterId] ?? {});
+          this.setStarterDetails(this.lastStarterId);
+        }
+      },
+      onFullRefresh: () => {
+        this.updateScroll();
+        if (this.lastStarterId) {
+          this.setStarter(this.lastStarterId);
+        }
+      },
+      onCycleShiny: () => {
+        const sid = this.lastStarterId;
+        if (!sid) {
+          return;
+        }
+        const dex = globalScene.gameData.dexData[sid];
+        if (!dex.caughtAttr) {
+          unlockStarterSpecies(sid, false);
+        }
+        this.starterPreferences[sid] ??= {};
+        const prefs = this.starterPreferences[sid];
+        const details = getStarterDetailsFromPreferences(sid, prefs);
+        let nextShiny = details.shiny;
+        let nextVariant: Variant = details.variant;
+        if (!details.shiny) {
+          nextShiny = true;
+          nextVariant = 0;
+        } else if (details.variant < 2) {
+          nextShiny = true;
+          nextVariant = (details.variant + 1) as Variant;
+        } else {
+          nextShiny = false;
+          nextVariant = 0;
+        }
+        const variantBit =
+          nextVariant === 2 ? DexAttr.VARIANT_3 : nextVariant === 1 ? DexAttr.VARIANT_2 : DexAttr.DEFAULT_VARIANT;
+        const addAttr = (nextShiny ? DexAttr.SHINY : DexAttr.NON_SHINY) | variantBit;
+        dex.seenAttr |= addAttr;
+        dex.caughtAttr |= addAttr;
+        this.setShinyAndVariant(sid, nextShiny, nextVariant);
+        if (nextShiny) {
+          audioManager.playSound("se/sparkle");
+        } else {
+          this.getUi().playSelect();
+        }
+        saveModSystemData();
+        this.updateScroll();
+        this.setStarter(sid);
+      },
+      onCycleAbility: () => {
+        const sid = this.lastStarterId;
+        if (!sid) {
+          return;
+        }
+        const species = speciesDataRegistry.getSpecies(sid);
+        const sd = globalScene.gameData.starterData[sid];
+        sd.abilityAttr = AbilityAttr.ABILITY_1 | AbilityAttr.ABILITY_2 | AbilityAttr.ABILITY_HIDDEN;
+        const count = species.getAbilityCount();
+        const { abilityIndex } = getStarterDetailsFromPreferences(sid, this.starterPreferences[sid]);
+        let nextIdx = (abilityIndex + 1) % count;
+        if (nextIdx === 1 && species.ability1 === species.ability2) {
+          nextIdx = (nextIdx + 1) % count;
+        }
+        this.setNewAbilityIndex(sid, nextIdx);
+        saveModSystemData();
+        this.updateScroll();
+        this.setStarterDetails(sid);
+        this.getUi().playSelect();
+      },
+      onPickNature: pos => {
+        const sid = this.lastStarterId;
+        if (!sid) {
+          return;
+        }
+        const dex = globalScene.gameData.dexData[sid];
+        const { natureIndex } = getStarterDetailsFromPreferences(sid, this.starterPreferences[sid]);
+        inlineMod.openMenu({
+          pos,
+          title: "Nature",
+          searchable: true,
+          width: 164,
+          items: getEnumValues(Nature).map(n => ({
+            label: getNatureName(n, true, true, true),
+            rightText: () => (natureIndex === n ? "*" : ""),
+            style: () => (natureIndex === n ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+            onSelect: () => {
+              dex.natureAttr |= 1 << (n + 1);
+              this.setNewNature(sid, n);
+              saveModSystemData();
+              this.setStarterDetails(sid);
+            },
+          })),
+        });
+      },
+      onCycleGender: () => {
+        const sid = this.lastStarterId;
+        if (!sid) {
+          return;
+        }
+        const species = speciesDataRegistry.getSpecies(sid);
+        if (species.malePercent === null) {
+          return;
+        }
+        const dex = globalScene.gameData.dexData[sid];
+        dex.seenAttr |= DexAttr.MALE | DexAttr.FEMALE;
+        dex.caughtAttr |= DexAttr.MALE | DexAttr.FEMALE;
+        const details = getStarterDetailsFromPreferences(sid, this.starterPreferences[sid]);
+        this.setNewGender(sid, !details.female);
+        saveModSystemData();
+        this.setStarterDetails(sid);
+        this.getUi().playSelect();
+      },
+      onCycleForm: () => {
+        const sid = this.lastStarterId;
+        if (!sid) {
+          return;
+        }
+        const species = speciesDataRegistry.getSpecies(sid);
+        if (!species.forms || species.forms.length <= 1) {
+          return;
+        }
+        const dex = globalScene.gameData.dexData[sid];
+        const details = getStarterDetailsFromPreferences(sid, this.starterPreferences[sid]);
+        const nextForm = (details.formIndex + 1) % species.forms.length;
+        const formBit = globalScene.gameData.getFormAttr(nextForm);
+        dex.seenAttr |= formBit;
+        dex.caughtAttr |= formBit;
+        this.setNewFormIndex(sid, nextForm);
+        saveModSystemData();
+        this.updateScroll();
+        this.setStarterDetails(sid);
+        this.getUi().playSelect();
+      },
+      onPickTera: pos => {
+        const sid = this.lastStarterId;
+        if (!sid) {
+          return;
+        }
+        if (!Object.hasOwn(globalScene.gameData.achvUnlocks, achvs.TERASTALLIZE.id)) {
+          globalScene.gameData.achvUnlocks[achvs.TERASTALLIZE.id] = Date.now();
+        }
+        const { teraType } = getStarterDetailsFromPreferences(sid, this.starterPreferences[sid]);
+        const teraTypes = getEnumValues(PokemonType).filter(t => t !== PokemonType.UNKNOWN);
+        inlineMod.openMenu({
+          pos,
+          title: "Tera Type",
+          searchable: true,
+          width: 148,
+          items: teraTypes.map(t => {
+            const name = toTitleCase(i18next.t(getPokemonTypeLocaleKey(t)));
+            return {
+              label: name,
+              rightText: () => (teraType === t ? "*" : ""),
+              style: () => (teraType === t ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+              onSelect: () => {
+                this.setNewTeraType(sid, t);
+                saveModSystemData();
+                this.starterSummary.setStarter(sid, this.starterPreferences[sid] ?? {});
+                this.setStarterDetails(sid);
+              },
+            };
+          }),
+        });
+      },
+      onPickStarterMove: (slot, pos) => {
+        const sid = this.lastStarterId;
+        if (!sid || !this.starterMoveset) {
+          return;
+        }
+        const validMoves = allMoves.filter(m => m && m.id !== MoveId.NONE && m.name && !m.name.endsWith(" (N)"));
+        inlineMod.openMenu({
+          pos,
+          title: `Starter Move ${slot + 1}`,
+          searchable: true,
+          width: 164,
+          items: validMoves.map(move => ({
+            label: move.name,
+            rightText: `${move.pp}PP`,
+            style: () => (this.starterMoveset?.[slot] === move.id ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+            onSelect: () => {
+              if (!this.starterMoveset) {
+                return;
+              }
+              const nextMoves = this.starterMoveset.slice();
+              const existingIdx = nextMoves.indexOf(move.id);
+              if (existingIdx > -1 && existingIdx !== slot) {
+                nextMoves[existingIdx] = nextMoves[slot];
+              }
+              nextMoves[slot] = move.id;
+              this.starterMoveset = nextMoves as StarterMoveset;
+              this.starterSummary.updateMoveset(this.starterMoveset, nextMoves.length);
+              this.updateSelectedStarterMoveset(sid);
+              saveModSystemData();
+            },
+          })),
+        });
+      },
+      onToggleIvs: () => {
+        this.toggleShowIvsMode();
+        this.getUi().playSelect();
+      },
+    });
   }
 
   public override destroy(): void {

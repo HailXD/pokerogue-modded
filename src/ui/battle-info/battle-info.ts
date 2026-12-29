@@ -8,6 +8,18 @@ import { StatusEffect } from "#enums/status-effect";
 import { TextStyle } from "#enums/text-style";
 import type { Pokemon } from "#field/pokemon";
 import { getVariantTint } from "#sprites/variant";
+import {
+  bindModTap,
+  bindTextTap,
+  cyclePokemonGender,
+  cyclePokemonShiny,
+  cyclePokemonStatus,
+  openPokemonHpEditor,
+  openPokemonLevelEditor,
+  openPokemonQuickMod,
+  openPokemonStagesMenu,
+  openPokemonTeraMenu,
+} from "#ui/inline-mod";
 import { addTextObject } from "#ui/text";
 import { fixedInt, getLocalizedSpriteKey, getShinyDescriptor } from "#utils/common";
 import { getPokemonTypeLocaleKey } from "#utils/i18n";
@@ -81,6 +93,7 @@ export abstract class BattleInfo extends Phaser.GameObjects.Container {
   protected statsBox: Phaser.GameObjects.Sprite;
   protected statValuesContainer: Phaser.GameObjects.Container;
   protected statNumbers: Phaser.GameObjects.Sprite[];
+  protected pokemonRef: Pokemon | null = null;
 
   get statOrder(): Stat[] {
     return [];
@@ -271,6 +284,63 @@ export abstract class BattleInfo extends Phaser.GameObjects.Container {
     this.constructStatContainer(posParams.statBox);
 
     this.constructTypeIcons();
+
+    bindModTap(this.box, pos => {
+      if (this.pokemonRef) {
+        openPokemonQuickMod(this.pokemonRef, pos);
+      }
+    });
+    bindTextTap(this.nameText, pos => {
+      if (this.pokemonRef) {
+        openPokemonQuickMod(this.pokemonRef, pos);
+      }
+    });
+    bindTextTap(this.genderText, () => {
+      if (this.pokemonRef) {
+        cyclePokemonGender(this.pokemonRef);
+      }
+    });
+    bindModTap(this.shinyIcon, () => {
+      if (this.pokemonRef) {
+        cyclePokemonShiny(this.pokemonRef);
+      }
+    }, new Phaser.Geom.Rectangle(0, 0, 14, 16));
+    bindModTap(this.fusionShinyIcon, () => {
+      if (this.pokemonRef) {
+        cyclePokemonShiny(this.pokemonRef, true);
+      }
+    }, new Phaser.Geom.Rectangle(0, 0, 14, 16));
+    bindModTap(this.teraIcon, pos => {
+      if (this.pokemonRef) {
+        openPokemonTeraMenu(this.pokemonRef, pos);
+      }
+    }, new Phaser.Geom.Rectangle(0, 0, 14, 16));
+    bindModTap(this.statusIndicator, () => {
+      if (this.pokemonRef) {
+        cyclePokemonStatus(this.pokemonRef);
+      }
+    });
+    bindModTap(
+      this.levelContainer,
+      pos => {
+        if (this.pokemonRef) {
+          openPokemonLevelEditor(this.pokemonRef, pos);
+        }
+      },
+      new Phaser.Geom.Rectangle(-14, -8, 48, 16),
+    );
+    const onHpTap = (pos: { x: number; y: number }) => {
+      if (this.pokemonRef) {
+        openPokemonHpEditor(this.pokemonRef, pos);
+      }
+    };
+    bindModTap(this.hpBar, onHpTap, new Phaser.Geom.Rectangle(-2, -4, 68, 14));
+    bindModTap(this.hpLabel, onHpTap);
+    bindModTap(this.statsBox, pos => {
+      if (this.pokemonRef && this.statsContainer.alpha > 0.5) {
+        openPokemonStagesMenu(this.pokemonRef, pos);
+      }
+    });
   }
 
   getStatsValueContainer(): Phaser.GameObjects.Container {
@@ -338,6 +408,7 @@ export abstract class BattleInfo extends Phaser.GameObjects.Container {
   }
 
   initInfo(pokemon: Pokemon) {
+    this.pokemonRef = pokemon;
     this.updateNameText(pokemon);
     const nameTextWidth = this.nameText.displayWidth;
 
@@ -566,6 +637,7 @@ export abstract class BattleInfo extends Phaser.GameObjects.Container {
   // #endregion HP Bar Display handling
 
   async updateInfo(pokemon: Pokemon, instant?: boolean): Promise<void> {
+    this.pokemonRef = pokemon;
     let resolve: (r: void | PromiseLike<void>) => void = () => {};
     const promise = new Promise<void>(r => (resolve = r));
 

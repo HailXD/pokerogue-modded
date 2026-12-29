@@ -139,6 +139,15 @@ import { AbilityBar } from "#ui/ability-bar";
 import { ArenaFlyout } from "#ui/arena-flyout";
 import { CandyBar } from "#ui/candy-bar";
 import { CharSprite } from "#ui/char-sprite";
+import {
+  bindTextTap,
+  cyclePokemonShiny,
+  describeShinyState,
+  inlineMod,
+  openBiomePicker,
+  openMoneyEditor,
+  openWaveEditor,
+} from "#ui/inline-mod";
 import { PartyExpBar } from "#ui/party-exp-bar";
 import { PokeballTray } from "#ui/pokeball-tray";
 import { PokemonInfoContainer } from "#ui/pokemon-info-container";
@@ -630,6 +639,84 @@ export class BattleScene extends SceneBase {
       .setName("text-luck-label")
       .setOrigin(1, 0.5)
       .setVisible(false);
+
+    bindTextTap(this.biomeWaveText, pos => {
+      const txt = this.biomeWaveText.text;
+      const sepIdx = txt.lastIndexOf(" - ");
+      if (sepIdx > -1 && txt.length > 0) {
+        const wavePartRatio = (txt.length - sepIdx) / txt.length;
+        const splitX = this.biomeWaveText.x - this.biomeWaveText.displayWidth * wavePartRatio;
+        if (pos.x < splitX) {
+          openBiomePicker(pos);
+          return;
+        }
+      }
+      openWaveEditor(pos);
+    });
+
+    bindTextTap(this.moneyText, pos => {
+      openMoneyEditor(pos);
+    });
+
+    bindTextTap(this.scoreText, pos => {
+      inlineMod.openNumber({
+        pos,
+        title: "Score",
+        value: this.score ?? 0,
+        min: 0,
+        max: Number.MAX_SAFE_INTEGER,
+        steps: [
+          { label: "0", setValue: 0 },
+          { label: "+1K", delta: 1000 },
+          { label: "+10K", delta: 10000 },
+          { label: "+100K", delta: 100000 },
+        ],
+        onChange: val => {
+          this.score = val;
+          this.updateScoreText();
+        },
+      });
+    });
+
+    const openLuckMenu = (pos: { x: number; y: number }) => {
+      const party = this.getPlayerParty();
+      if (!party.length) {
+        return;
+      }
+      inlineMod.openMenu({
+        pos,
+        title: "Party Luck & Shiny",
+        searchable: false,
+        width: 162,
+        items: [
+          {
+            label: "Max Party Luck (SSS)",
+            style: TextStyle.SUMMARY_GOLD,
+            keepOpen: true,
+            onSelect: () => {
+              for (const p of party) {
+                p.shiny = true;
+                p.variant = 2;
+                p.luck = 3;
+                p.loadAssets(false).then(() => p.updateRenderNodeData());
+              }
+              this.updateAndShowText(0);
+            },
+          },
+          ...party.map(p => ({
+            label: p.getNameToRender({ prependFormName: false }),
+            rightText: () => `${describeShinyState(p.shiny, p.variant)} (${p.getLuck()})`,
+            style: () => (p.shiny ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+            keepOpen: true,
+            onSelect: () => {
+              cyclePokemonShiny(p, false, () => this.updateAndShowText(0));
+            },
+          })),
+        ],
+      });
+    };
+    bindTextTap(this.luckText, openLuckMenu);
+    bindTextTap(this.luckLabelText, openLuckMenu);
 
     this.arenaFlyout = new ArenaFlyout();
     this.pokemonInfoContainer = new PokemonInfoContainer(this.scaledCanvas.width + 52, -this.scaledCanvas.height + 66) //

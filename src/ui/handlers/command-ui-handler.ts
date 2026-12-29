@@ -8,6 +8,7 @@ import { PokemonType } from "#enums/pokemon-type";
 import { TextStyle } from "#enums/text-style";
 import { UiMode } from "#enums/ui-mode";
 import type { CommandPhase } from "#phases/command-phase";
+import { bindModTap, bindTextTap, openPokemonTeraMenu } from "#ui/inline-mod";
 import { PartyUiHandler } from "#ui/party-ui-handler";
 import { addTextObject } from "#ui/text";
 import { UiHandler } from "#ui/ui-handler";
@@ -49,6 +50,18 @@ export class CommandUiHandler extends UiHandler {
         isTerastallized: false,
       })
       .setRenderNodeRole("BatchHandler", globalScene.spriteBatchHandler);
+    bindModTap(this.teraButton, (pos, pointer) => {
+      if (!this.commandsContainer.visible) {
+        return;
+      }
+      const pkmn = globalScene.getField()[this.fieldIndex];
+      if (pointer.rightButtonDown() && pkmn) {
+        openPokemonTeraMenu(pkmn, pos, () => this.show([this.fieldIndex]));
+        return;
+      }
+      this.setCursor(Command.TERA);
+      this.processInput(Button.ACTION);
+    });
     this.commandsContainer.add(this.teraButton);
 
     for (let c = 0; c < commands.length; c++) {
@@ -59,6 +72,12 @@ export class CommandUiHandler extends UiHandler {
         TextStyle.WINDOW_BATTLE_COMMAND,
       );
       commandText.setName(commands[c]);
+      bindTextTap(commandText, () => {
+        if (this.commandsContainer.visible) {
+          this.setCursor(c);
+          this.processInput(Button.ACTION);
+        }
+      });
       this.commandsContainer.add(commandText);
     }
   }

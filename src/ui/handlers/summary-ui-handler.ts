@@ -25,6 +25,26 @@ import type { Variant } from "#sprites/variant";
 import { getVariantTint } from "#sprites/variant";
 import { achvs } from "#system/achv";
 import type { ConfirmModeConfig, OptionSelectItem } from "#types/ui-types";
+import {
+  bindModTap,
+  bindTextTap,
+  cyclePokemonGender,
+  cyclePokemonShiny,
+  cyclePokemonStatus,
+  inlineMod,
+  openMovePicker,
+  openMovePpEditor,
+  openPokemonAbilityPicker,
+  openPokemonHpEditor,
+  openPokemonIvEditor,
+  openPokemonLevelEditor,
+  openPokemonNaturePicker,
+  openPokemonPokeballPicker,
+  openPokemonQuickMod,
+  openPokemonTeraMenu,
+  openSpeciesCandyEditor,
+  saveModSystemData,
+} from "#ui/inline-mod";
 import { addBBCodeTextObject, addTextObject, getBBCodeFrag, getTextColor, updateCandyCountTextStyle } from "#ui/text";
 import { UiHandler } from "#ui/ui-handler";
 import { argbFromRgba, rgbHexToRgba } from "#utils/color-utils";
@@ -145,6 +165,22 @@ export class SummaryUiHandler extends UiHandler {
 
     this.tabSprite = globalScene.add.sprite(81, -summaryBg.displayHeight + 16, getLocalizedSpriteKey("summary_tabs_1")); // Pixel text 'STATUS' tab
     this.tabSprite.setOrigin(0, 1);
+    bindModTap(this.tabSprite, (_pos, pointer) => {
+      if (this.summaryUiMode === SummaryUiMode.LEARN_MOVE || this.transitioning) {
+        return;
+      }
+      const scaleX = globalScene.game.canvas.width / globalScene.scaledCanvas.width;
+      const relX = pointer.x / scaleX - this.tabSprite.x;
+      const third = this.tabSprite.displayWidth / 3;
+      const nextPage = Phaser.Math.Clamp(Math.floor(relX / Math.max(1, third)), 0, 2);
+      if (this.moveSelect && nextPage !== Page.MOVES) {
+        this.hideMoveSelect();
+        this.hideMoveEffect();
+      }
+      if (this.setCursor(nextPage)) {
+        this.getUi().playSelect();
+      }
+    });
     this.summaryContainer.add(this.tabSprite);
 
     const summaryLabel = addTextObject(4, -165, i18next.t("pokemonSummary:pokemonInfo"), TextStyle.SUMMARY_HEADER);
@@ -318,6 +354,225 @@ export class SummaryUiHandler extends UiHandler {
     this.summaryContainer.add((this.summaryPageTransitionContainer = globalScene.add.container(106, 0)));
     this.summaryPageTransitionContainer.add(getSummaryPageBg());
     this.summaryPageTransitionContainer.setVisible(false);
+
+    const refresh = () => this.refreshSummaryDisplay();
+
+    bindTextTap(this.numberText, () => {
+      if (this.pokemon) {
+        cyclePokemonShiny(this.pokemon, false, refresh);
+      }
+    });
+    bindModTap(this.pokemonSprite, pos => {
+      if (this.pokemon) {
+        openPokemonQuickMod(this.pokemon, pos, refresh);
+      }
+    });
+    bindTextTap(this.nameText, pos => {
+      if (!this.pokemon) {
+        return;
+      }
+      const pkmn = this.pokemon;
+      inlineMod.openText({
+        pos,
+        title: "Name",
+        value: pkmn.getNameToRender({ useIllusion: false }),
+        maxLength: 18,
+        onReset: () => {
+          pkmn.nickname = undefined;
+          pkmn.updateInfo(true);
+          refresh();
+          return pkmn.getNameToRender({ useIllusion: false });
+        },
+        onChange: val => {
+          pkmn.nickname = val ? btoa(unescape(encodeURIComponent(val))) : undefined;
+          pkmn.updateInfo(true);
+          refresh();
+        },
+      });
+    });
+    bindModTap(
+      this.shinyIcon,
+      () => {
+        if (this.pokemon) {
+          cyclePokemonShiny(this.pokemon, false, refresh);
+        }
+      },
+      new Phaser.Geom.Rectangle(0, 0, 14, 16),
+    );
+    bindModTap(
+      this.fusionShinyIcon,
+      () => {
+        if (this.pokemon) {
+          cyclePokemonShiny(this.pokemon, true, refresh);
+        }
+      },
+      new Phaser.Geom.Rectangle(0, 0, 14, 16),
+    );
+    bindModTap(this.pokeball, pos => {
+      if (this.pokemon) {
+        openPokemonPokeballPicker(this.pokemon, pos, refresh);
+      }
+    });
+    const onCandyTap = (pos: { x: number; y: number }) => {
+      if (this.pokemon) {
+        openSpeciesCandyEditor(this.pokemon.species.getRootSpeciesId(), pos, refresh);
+      }
+    };
+    bindModTap(this.candyShadow, onCandyTap, new Phaser.Geom.Rectangle(0, 0, 30, 16));
+    bindTextTap(this.candyCountText, onCandyTap);
+
+    const onFriendshipTap = (pos: { x: number; y: number }) => {
+      if (!this.pokemon) {
+        return;
+      }
+      const pkmn = this.pokemon;
+      inlineMod.openNumber({
+        pos,
+        title: "Friendship",
+        value: pkmn.friendship || 0,
+        min: 0,
+        max: 255,
+        steps: [
+          { label: "0", setValue: 0 },
+          { label: "-25", delta: -25 },
+          { label: "+25", delta: 25 },
+          { label: "255", setValue: 255 },
+          {
+            label: "+CANDY",
+            action: () => {
+              const rootId = pkmn.species.getRootSpeciesId();
+              const cap = getStarterValueFriendshipCap(speciesDataRegistry.getStarterCost(rootId));
+              globalScene.gameData.starterData[rootId].friendship = cap;
+              saveModSystemData();
+              refresh();
+              return undefined;
+            },
+          },
+        ],
+        onChange: val => {
+          pkmn.friendship = val;
+          refresh();
+        },
+      });
+    };
+    bindModTap(this.friendshipShadow, onFriendshipTap, new Phaser.Geom.Rectangle(0, 0, 50, 16));
+    bindTextTap(this.friendshipText, onFriendshipTap);
+
+    bindTextTap(this.levelText, pos => {
+      if (this.pokemon) {
+        openPokemonLevelEditor(this.pokemon, pos, refresh);
+      }
+    });
+    bindTextTap(this.genderText, () => {
+      if (this.pokemon) {
+        cyclePokemonGender(this.pokemon, refresh);
+      }
+    });
+    bindModTap(statusBg, () => {
+      if (this.pokemon) {
+        cyclePokemonStatus(this.pokemon, refresh);
+      }
+    });
+    bindModTap(this.status, () => {
+      if (this.pokemon) {
+        cyclePokemonStatus(this.pokemon, refresh);
+      }
+    });
+  }
+
+  private refreshSummaryDisplay(): void {
+    if (!this.pokemon || !this.summaryContainer.visible) {
+      return;
+    }
+    const currentPage = this.cursor >= 0 ? this.cursor : Page.PROFILE;
+    const wasIvsVisible = currentPage === Page.STATS && !!this.ivContainer?.visible;
+    const wasMoveSelect = this.moveSelect;
+    const savedMoveCursor = this.moveCursor;
+
+    this.shinyOverlay.setVisible(this.pokemon.isShiny());
+    this.numberText.setText(padInt(getDexNumber(this.pokemon.species.speciesId), 4));
+    this.numberText.setColor(getTextColor(this.pokemon.isShiny() ? TextStyle.SUMMARY_GOLD : TextStyle.SUMMARY));
+    this.numberText.setShadowColor(
+      getTextColor(this.pokemon.isShiny() ? TextStyle.SUMMARY_GOLD : TextStyle.SUMMARY, true),
+    );
+
+    this.pokemonSprite.play(this.pokemon.getSpriteKey(true));
+    this.pokemonSprite
+      .setRenderNodeData(globalScene.spriteSubmitter, "teraColor", getTypeRgb(this.pokemon.getTeraType()))
+      .setRenderNodeData(globalScene.spriteSubmitter, "isTerastallized", this.pokemon.isTerastallized)
+      .setRenderNodeData(globalScene.spriteSubmitter, "ignoreTimeTint", true)
+      .setRenderNodeData(globalScene.spriteSubmitter, "spriteKey", this.pokemon.getSpriteKey())
+      .setRenderNodeData(globalScene.spriteSubmitter, "shiny", this.pokemon.shiny)
+      .setRenderNodeData(globalScene.spriteSubmitter, "variant", this.pokemon.variant);
+
+    for (let k of ["spriteColors", "fusionSpriteColors"]) {
+      this.pokemonSprite.renderNodeData[globalScene.spriteSubmitter.name][`${k}Base`] = undefined;
+      if (this.pokemon.summonData.speciesForm) {
+        k += "Base";
+      }
+      this.pokemonSprite.renderNodeData[globalScene.spriteSubmitter.name][k] =
+        this.pokemon.getSprite().renderNodeData[globalScene.spriteSubmitter.name][k];
+    }
+
+    this.nameText.setText(this.pokemon.getNameToRender({ useIllusion: false }));
+    const isFusion = this.pokemon.isFusion();
+    this.splicedIcon.setPositionRelative(this.nameText, this.nameText.displayWidth + 2, 3).setVisible(isFusion);
+
+    const rootId = this.pokemon.species.getRootSpeciesId();
+    const currentFriendship = globalScene.gameData.starterData[rootId].friendship || 0;
+    const friendshipCap = getStarterValueFriendshipCap(speciesDataRegistry.getStarterCost(rootId));
+    const candyCount = globalScene.gameData.starterData[rootId].candyCount;
+    this.candyCountText.setText(`×${candyCount}`);
+    updateCandyCountTextStyle(this.candyCountText, candyCount);
+    this.candyShadow.setCrop(0, 0, 16, 16 - 16 * (currentFriendship / friendshipCap));
+
+    this.friendshipText.setText(` ${this.pokemon.friendship || "0"}/255`);
+    this.friendshipShadow.setCrop(0, 0, 16, 16 - 16 * ((this.pokemon.friendship || 0) / 255));
+
+    const doubleShiny = this.pokemon.isDoubleShiny(false);
+    const bigIconVariant = doubleShiny ? this.pokemon.getBaseVariant(doubleShiny) : this.pokemon.getVariant();
+    this.shinyIcon
+      .setPositionRelative(
+        this.nameText,
+        this.nameText.displayWidth + (this.splicedIcon.visible ? this.splicedIcon.displayWidth + 1 : 0) + 1,
+        3,
+      )
+      .setTexture(`shiny_star${doubleShiny ? "_1" : ""}`)
+      .setVisible(this.pokemon.isShiny(false))
+      .setTint(getVariantTint(bigIconVariant));
+    this.fusionShinyIcon.setPosition(this.shinyIcon.x, this.shinyIcon.y).setVisible(doubleShiny);
+    if (isFusion) {
+      this.fusionShinyIcon.setTint(getVariantTint(this.pokemon.fusionVariant));
+    }
+
+    this.pokeball.setFrame(getPokeballAtlasKey(this.pokemon.pokeball));
+    this.levelText.setText(`${i18next.t("pokemonSummary:lv")}${this.pokemon.level.toString()}`);
+    this.genderText
+      .setText(getGenderSymbol(this.pokemon.getGender(true)))
+      .setColor(getGenderColor(this.pokemon.getGender(true)))
+      .setShadowColor(getGenderColor(this.pokemon.getGender(true), true));
+
+    if (this.pokemon.status || this.pokemon.pokerus) {
+      this.showStatus(true);
+      this.status.setFrame(this.pokemon.status ? StatusEffect[this.pokemon.status.effect].toLowerCase() : "pokerus");
+    } else {
+      this.hideStatus(true);
+    }
+
+    this.moveCursorObj = null;
+    this.selectedMoveCursorObj = null;
+    this.populatePageContainer(this.summaryPageContainer, currentPage);
+
+    if (wasIvsVisible) {
+      this.permStatsContainer.setVisible(false);
+      this.ivContainer.setVisible(true);
+    }
+
+    if (currentPage === Page.MOVES && wasMoveSelect) {
+      this.moveSelect = true;
+      const maxMoveIdx = Math.max(0, Math.min(savedMoveCursor, this.pokemon.moveset.length - 1));
+      this.setCursor(maxMoveIdx, true);
+    }
   }
 
   getPageKey(page?: number) {
@@ -954,6 +1209,11 @@ export class SummaryUiHandler extends UiHandler {
 
         const typeLabel = addTextObject(7, 27, `${i18next.t("pokemonSummary:type")}/`, TextStyle.WINDOW_ALT);
         typeLabel.setOrigin(0, 0);
+        bindTextTap(typeLabel, pos => {
+          if (this.pokemon) {
+            openPokemonTeraMenu(this.pokemon, pos, () => this.refreshSummaryDisplay());
+          }
+        });
         profileContainer.add(typeLabel);
 
         const getTypeIcon = (index: number, type: PokemonType, tera = false) => {
@@ -997,6 +1257,13 @@ export class SummaryUiHandler extends UiHandler {
           );
           luckText.setOrigin(0, 0);
           luckText.setTint(getVariantTint(Math.min(this.pokemon.getLuck() - 1, 2) as Variant));
+          const onLuckTap = () => {
+            if (this.pokemon) {
+              cyclePokemonShiny(this.pokemon, false, () => this.refreshSummaryDisplay());
+            }
+          };
+          bindTextTap(luckLabelText, onLuckTap);
+          bindTextTap(luckText, onLuckTap);
           profileContainer.add(luckText);
         }
 
@@ -1004,6 +1271,11 @@ export class SummaryUiHandler extends UiHandler {
           const teraIcon = globalScene.add.sprite(128, 26, "button_tera");
           teraIcon.setName("terastallize-icon");
           teraIcon.setFrame(PokemonType[this.pokemon.getTeraType()].toLowerCase());
+          bindModTap(teraIcon, pos => {
+            if (this.pokemon) {
+              openPokemonTeraMenu(this.pokemon, pos, () => this.refreshSummaryDisplay());
+            }
+          });
           profileContainer.add(teraIcon);
         }
 
@@ -1045,6 +1317,14 @@ export class SummaryUiHandler extends UiHandler {
 
           abilityInfo.nameText = addTextObject(7, 68, abilityInfo.ability?.name!, TextStyle.SUMMARY_ALT); // TODO: is this bang correct?
           abilityInfo.nameText.setOrigin(0, 1);
+          const isPassiveSlot = abilityInfo === this.passiveContainer;
+          const onAbilityTap = (pos: { x: number; y: number }) => {
+            if (this.pokemon) {
+              openPokemonAbilityPicker(this.pokemon, isPassiveSlot, pos, () => this.refreshSummaryDisplay());
+            }
+          };
+          bindModTap(abilityInfo.labelImage, onAbilityTap);
+          bindTextTap(abilityInfo.nameText, onAbilityTap);
           profileContainer.add(abilityInfo.nameText);
 
           abilityInfo.descriptionText = addTextObject(7, 71, abilityInfo.ability?.description!, TextStyle.WINDOW_ALT, {
@@ -1111,6 +1391,11 @@ export class SummaryUiHandler extends UiHandler {
 
         const memoText = addBBCodeTextObject(7, 113, String(memoString), TextStyle.WINDOW_ALT);
         memoText.setOrigin(0, 0);
+        bindModTap(memoText, pos => {
+          if (this.pokemon) {
+            openPokemonNaturePicker(this.pokemon, pos, () => this.refreshSummaryDisplay());
+          }
+        });
         profileContainer.add(memoText);
         break;
       }
@@ -1136,6 +1421,11 @@ export class SummaryUiHandler extends UiHandler {
           getLocalizedSpriteKey("summary_stats_stats_title"), // Pixel text 'STATS'
         );
         this.statsContainerStatsTitle.setOrigin(0, 0.5);
+        bindModTap(this.statsContainerStatsTitle, () => {
+          this.permStatsContainer.setVisible(!this.permStatsContainer.visible);
+          this.ivContainer.setVisible(!this.ivContainer.visible);
+          this.getUi().playSelect();
+        });
         this.statsContainer.add(this.statsContainerStatsTitle);
 
         this.statsContainerExpTitle = globalScene.add.image(7, 115, getLocalizedSpriteKey("summary_stats_exp_title")); // Pixel text 'EXP.'
@@ -1192,6 +1482,26 @@ export class SummaryUiHandler extends UiHandler {
           const ivValue = addTextObject(93 + 93 * colIndex, 16 * rowIndex, ivText, TextStyle.WINDOW_ALT);
           ivValue.setOrigin(1, 0);
           this.ivContainer.add(ivValue);
+
+          const onStatTap = (pos: { x: number; y: number }) => {
+            if (!this.pokemon) {
+              return;
+            }
+            if (stat === Stat.HP) {
+              openPokemonHpEditor(this.pokemon, pos, () => this.refreshSummaryDisplay());
+            } else {
+              openPokemonIvEditor(this.pokemon, stat, pos, () => this.refreshSummaryDisplay());
+            }
+          };
+          const onIvTap = (pos: { x: number; y: number }) => {
+            if (this.pokemon) {
+              openPokemonIvEditor(this.pokemon, stat, pos, () => this.refreshSummaryDisplay());
+            }
+          };
+          bindTextTap(statLabel, onStatTap);
+          bindTextTap(statValue, onStatTap);
+          bindTextTap(ivLabel, onIvTap);
+          bindTextTap(ivValue, onIvTap);
         });
         this.ivContainer.setVisible(false);
 
@@ -1211,6 +1521,38 @@ export class SummaryUiHandler extends UiHandler {
           icon.setInteractive(new Phaser.Geom.Rectangle(0, 0, 32, 32), Phaser.Geom.Rectangle.Contains);
           icon.on("pointerover", () => globalScene.ui.showTooltip(item.type.name, item.type.getDescription(), true));
           icon.on("pointerout", () => globalScene.ui.hideTooltip());
+          bindModTap(
+            icon,
+            pos => {
+              inlineMod.openNumber({
+                pos,
+                title: item.type.name,
+                value: item.stackCount,
+                min: 0,
+                max: 999,
+                steps: [
+                  { label: "DEL", setValue: 0 },
+                  { label: "-1", delta: -1 },
+                  { label: "+1", delta: 1 },
+                  { label: "+5", delta: 5 },
+                  { label: "MAX", setValue: Math.max(item.getMaxStackCount(), 99) },
+                ],
+                onChange: val => {
+                  if (val <= 0) {
+                    globalScene.removeModifier(item, !this.playerParty);
+                    inlineMod.close(false);
+                  } else {
+                    item.stackCount = val;
+                  }
+                  globalScene.updateModifiers(this.playerParty, true);
+                  this.pokemon?.calculateStats();
+                  this.pokemon?.updateInfo(true);
+                  this.refreshSummaryDisplay();
+                },
+              });
+            },
+            new Phaser.Geom.Rectangle(0, 0, 32, 32),
+          );
         });
 
         const pkmLvl = this.pokemon?.level!; // TODO: is this bang correct?
@@ -1230,6 +1572,11 @@ export class SummaryUiHandler extends UiHandler {
 
         const expText = addTextObject(213, 120, pkmExp.toString(), TextStyle.WINDOW_ALT);
         expText.setOrigin(1, 0);
+        bindTextTap(expText, pos => {
+          if (this.pokemon) {
+            openPokemonLevelEditor(this.pokemon, pos, () => this.refreshSummaryDisplay());
+          }
+        });
         this.statsContainer.add(expText);
 
         const nextLvExp =
@@ -1252,6 +1599,11 @@ export class SummaryUiHandler extends UiHandler {
         this.abilityPrompt.setPosition(8, 55);
         this.abilityPrompt.setVisible(true);
         this.abilityPrompt.setOrigin(0, 0);
+        bindModTap(this.abilityPrompt, () => {
+          this.permStatsContainer.setVisible(!this.permStatsContainer.visible);
+          this.ivContainer.setVisible(!this.ivContainer.visible);
+          this.getUi().playSelect();
+        });
         this.statsContainer.add(this.abilityPrompt);
         break;
       }
@@ -1328,11 +1680,21 @@ export class SummaryUiHandler extends UiHandler {
             const moveType = this.pokemon.getMoveType(move.getMove());
             const typeIcon = globalScene.add.sprite(0, 0, spriteKey, PokemonType[moveType].toLowerCase());
             typeIcon.setOrigin(0, 1);
+            bindModTap(typeIcon, pos => {
+              if (this.pokemon && this.summaryUiMode === SummaryUiMode.DEFAULT) {
+                openMovePicker(this.pokemon, m, pos, () => this.refreshSummaryDisplay());
+              }
+            });
             moveRowContainer.add(typeIcon);
           }
 
           const moveText = addTextObject(35, 0, move ? move.getName() : "-", TextStyle.SUMMARY);
           moveText.setOrigin(0, 1);
+          bindTextTap(moveText, pos => {
+            if (this.pokemon && this.summaryUiMode === SummaryUiMode.DEFAULT) {
+              openMovePicker(this.pokemon, m, pos, () => this.refreshSummaryDisplay());
+            }
+          });
           moveRowContainer.add(moveText);
 
           const ppOverlay = globalScene.add.image(177, -5, getLocalizedSpriteKey("summary_moves_overlay_pp")); // Pixel text 'PP'
@@ -1346,6 +1708,13 @@ export class SummaryUiHandler extends UiHandler {
             const maxPP = move.getMovePp();
             const pp = maxPP - move.ppUsed;
             ppText.setText(`${padInt(pp, 2, "  ")}/${padInt(maxPP, 2, "  ")}`);
+            const onPpTap = (pos: { x: number; y: number }) => {
+              if (this.pokemon && this.summaryUiMode === SummaryUiMode.DEFAULT) {
+                openMovePpEditor(this.pokemon, m, pos, () => this.refreshSummaryDisplay());
+              }
+            };
+            bindModTap(ppOverlay, onPpTap);
+            bindTextTap(ppText, onPpTap);
           }
 
           moveRowContainer.add(ppText);

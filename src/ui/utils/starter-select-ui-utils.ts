@@ -432,8 +432,17 @@ export function getStarterDetailsFromPreferences(
   return { shiny, formIndex, female, variant, abilityIndex, natureIndex, teraType } satisfies DefinedSpeciesDetails;
 }
 
+let customRunValueLimit: number | null = null;
+
+export function setCustomRunValueLimit(limit: number | null): void {
+  customRunValueLimit = limit;
+}
+
 /** @returns The limit on starter points available for the current run, taking challenges into account */
 export function getRunValueLimit(): number {
+  if (customRunValueLimit !== null) {
+    return customRunValueLimit;
+  }
   const valueLimit = new ValueHolder(0);
   switch (globalScene.gameMode.modeId) {
     case GameModes.ENDLESS:

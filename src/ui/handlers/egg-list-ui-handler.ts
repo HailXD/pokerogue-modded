@@ -1,7 +1,13 @@
 import { globalScene } from "#app/global-scene";
+import { speciesDataRegistry } from "#app/global-species-data-registry";
+import { Egg } from "#data/egg";
 import { Button } from "#enums/buttons";
+import { EggTier } from "#enums/egg-type";
 import { PokemonIconAnimMode } from "#enums/pokemon-icon-anim-mode";
+import { SpeciesId } from "#enums/species-id";
 import { TextStyle } from "#enums/text-style";
+import { VariantTier } from "#enums/variant-tier";
+import { bindModTap, bindTextTap, inlineMod, saveModSystemData } from "#ui/inline-mod";
 import { MessageUiHandler } from "#ui/message-ui-handler";
 import { PokemonIconAnimHelper } from "#ui/pokemon-icon-anim-helper";
 import { ScrollBar } from "#ui/scroll-bar";
@@ -56,6 +62,171 @@ export class EggListUiHandler extends MessageUiHandler {
     this.cursorObj = globalScene.add.image(0, 0, "select_cursor").setOrigin(0);
 
     this.eggSprite = globalScene.add.sprite(54, 37, "egg");
+
+    bindTextTap(this.eggHatchWavesText, pos => {
+      const idx = this.cursor + this.scrollGridHandler.getItemOffset();
+      const egg = globalScene.gameData.eggs[idx];
+      if (!egg) {
+        return;
+      }
+      inlineMod.openNumber({
+        pos,
+        title: "Hatch Waves",
+        value: egg.hatchWaves,
+        min: 1,
+        max: 200,
+        steps: [
+          { label: "1", setValue: 1 },
+          { label: "-10", delta: -10 },
+          { label: "-1", delta: -1 },
+          { label: "+1", delta: 1 },
+          { label: "+10", delta: 10 },
+        ],
+        onChange: val => {
+          egg.hatchWaves = val;
+          saveModSystemData();
+          this.setEggDetails(idx);
+        },
+      });
+    });
+
+    const openEggEditor = (pos: { x: number; y: number }) => {
+      const idx = this.cursor + this.scrollGridHandler.getItemOffset();
+      const curEgg = globalScene.gameData.eggs[idx];
+      if (!curEgg) {
+        return;
+      }
+      const rebuildEgg = (overrides: {
+        id?: number;
+        tier?: EggTier;
+        species?: SpeciesId;
+        isShiny?: boolean;
+        variantTier?: VariantTier;
+        eggMoveIndex?: number;
+        overrideHiddenAbility?: boolean;
+      }) => {
+        const current = globalScene.gameData.eggs[idx];
+        const nextEgg = new Egg({
+          id: overrides.id ?? current.id,
+          timestamp: current.timestamp,
+          sourceType: current.sourceType,
+          hatchWaves: current.hatchWaves,
+          tier: overrides.tier ?? current.tier,
+          species: overrides.species ?? current.species,
+          isShiny: overrides.isShiny ?? current.isShiny,
+          variantTier: overrides.variantTier ?? current.variantTier,
+          eggMoveIndex: overrides.eggMoveIndex ?? current.eggMoveIndex,
+          overrideHiddenAbility: overrides.overrideHiddenAbility ?? current.overrideHiddenAbility,
+        });
+        globalScene.gameData.eggs[idx] = nextEgg;
+        saveModSystemData();
+        this.updateEggIcons();
+        this.setEggDetails(idx);
+      };
+
+      inlineMod.openMenu({
+        pos,
+        title: "Edit Egg",
+        searchable: false,
+        width: 158,
+        items: [
+          {
+            label: "Hatch Next Wave (1)",
+            style: TextStyle.SUMMARY_GREEN,
+            keepOpen: true,
+            onSelect: () => {
+              globalScene.gameData.eggs[idx].hatchWaves = 1;
+              saveModSystemData();
+              this.setEggDetails(idx);
+            },
+          },
+          {
+            label: "Tier",
+            rightText: () => EggTier[globalScene.gameData.eggs[idx].tier] ?? "COMMON",
+            keepOpen: true,
+            onSelect: () => {
+              const e = globalScene.gameData.eggs[idx];
+              const nextTier = ((e.tier + 1) % 4) as EggTier;
+              const nonManaphyId = e.id % 204 === 0 ? e.id + 1 : e.id;
+              rebuildEgg({ id: nonManaphyId, tier: nextTier });
+            },
+          },
+          {
+            label: "Shiny",
+            rightText: () => {
+              const e = globalScene.gameData.eggs[idx];
+              return e.isShiny ? `YES (T${e.variantTier + 1})` : "NO";
+            },
+            style: () => (globalScene.gameData.eggs[idx].isShiny ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
+            keepOpen: true,
+            onSelect: () => {
+              const e = globalScene.gameData.eggs[idx];
+              if (!e.isShiny) {
+                rebuildEgg({ isShiny: true, variantTier: VariantTier.STANDARD });
+              } else if (e.variantTier < VariantTier.EPIC) {
+                rebuildEgg({ isShiny: true, variantTier: (e.variantTier + 1) as VariantTier });
+              } else {
+                rebuildEgg({ isShiny: false, variantTier: VariantTier.STANDARD });
+              }
+            },
+          },
+          {
+            label: "Egg Move",
+            rightText: () => {
+              const em = globalScene.gameData.eggs[idx].eggMoveIndex;
+              return em === 3 ? "RARE (4)" : `Slot ${em + 1}`;
+            },
+            keepOpen: true,
+            onSelect: () => {
+              const e = globalScene.gameData.eggs[idx];
+              rebuildEgg({ eggMoveIndex: (e.eggMoveIndex + 1) % 4 });
+            },
+          },
+          {
+            label: "Hidden Ability",
+            rightText: () => (globalScene.gameData.eggs[idx].overrideHiddenAbility ? "YES" : "NO"),
+            keepOpen: true,
+            onSelect: () => {
+              const e = globalScene.gameData.eggs[idx];
+              rebuildEgg({ overrideHiddenAbility: !e.overrideHiddenAbility });
+            },
+          },
+          {
+            label: "Species",
+            rightText: () => speciesDataRegistry.getSpecies(globalScene.gameData.eggs[idx].species)?.name ?? "?",
+            onSelect: () => {
+              const starters = speciesDataRegistry.getAllStarters().map(id => speciesDataRegistry.getSpecies(id));
+              inlineMod.openMenu({
+                pos,
+                title: "Egg Species",
+                searchable: true,
+                width: 164,
+                onBack: () => openEggEditor(pos),
+                items: starters.map(sp => ({
+                  label: `#${sp.speciesId} ${sp.name}`,
+                  rightText: () => (globalScene.gameData.eggs[idx].species === sp.speciesId ? "*" : ""),
+                  onSelect: () => {
+                    const nonManaphyId =
+                      sp.speciesId === SpeciesId.MANAPHY || sp.speciesId === SpeciesId.PHIONE
+                        ? 204
+                        : globalScene.gameData.eggs[idx].id % 204 === 0
+                          ? globalScene.gameData.eggs[idx].id + 1
+                          : globalScene.gameData.eggs[idx].id;
+                    rebuildEgg({
+                      id: nonManaphyId,
+                      species: sp.speciesId,
+                      tier: speciesDataRegistry.getEggTier(sp.speciesId),
+                    });
+                  },
+                })),
+              });
+            },
+          },
+        ],
+      });
+    };
+    bindModTap(this.eggSprite, openEggEditor);
+    bindTextTap(this.eggNameText, openEggEditor);
 
     const scrollBar = new ScrollBar(310, 5, 4, 170, this.ROWS);
 
@@ -121,6 +292,12 @@ export class EggListUiHandler extends MessageUiHandler {
         .sprite(x - 2, y + 2, "egg_icons")
         .setScale(0.5)
         .setOrigin(0);
+      bindModTap(icon, () => {
+        if (icon.visible) {
+          this.setCursor(i);
+          this.getUi().playSelect();
+        }
+      });
       this.eggListIconContainer.add(icon);
       this.eggIcons.push(icon);
     }

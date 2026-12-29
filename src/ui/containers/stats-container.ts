@@ -1,6 +1,9 @@
 import { globalScene } from "#app/global-scene";
-import { getStatKey, PERMANENT_STATS } from "#enums/stat";
+import { speciesDataRegistry } from "#app/global-species-data-registry";
+import type { SpeciesId } from "#enums/species-id";
+import { getStatKey, PERMANENT_STATS, type PermanentStat } from "#enums/stat";
 import { TextStyle } from "#enums/text-style";
+import { bindModTap, bindTextTap, inlineMod, saveModSystemData } from "#ui/inline-mod";
 import { addBBCodeTextObject, addTextObject, getTextColor } from "#ui/text";
 import i18next from "i18next";
 import Phaser from "phaser";
@@ -28,6 +31,9 @@ export class StatsContainer extends Phaser.GameObjects.Container {
   private statsIvsCache: number[];
   private ivChart: Phaser.GameObjects.Polygon;
   private ivStatValueTexts: BBCodeText[];
+  private ivStatLabels: Phaser.GameObjects.Text[];
+  private getSpeciesIdFn: (() => SpeciesId | undefined) | null = null;
+  private onIvsEditedFn: (() => void) | null = null;
 
   constructor(x: number, y: number, showDiff = false) {
     super(globalScene, x, y);
@@ -85,6 +91,7 @@ export class StatsContainer extends Phaser.GameObjects.Container {
     this.add(ivChartBorder);
 
     this.ivStatValueTexts = [];
+    this.ivStatLabels = [];
 
     for (const s of PERMANENT_STATS) {
       const statLabel = addTextObject(
@@ -97,6 +104,7 @@ export class StatsContainer extends Phaser.GameObjects.Container {
         TextStyle.STATS_HEXAGON,
       );
       statLabel.setOrigin(0.5);
+      this.ivStatLabels[s] = statLabel;
 
       this.ivStatValueTexts[s] = addBBCodeTextObject(
         statLabel.x - (this.showDiff ? 0 : ivLabelOffset[s]),
@@ -106,9 +114,73 @@ export class StatsContainer extends Phaser.GameObjects.Container {
       );
       this.ivStatValueTexts[s].setOrigin(0.5);
 
+      const onTapStat = (pos: { x: number; y: number }) => this.openSpeciesIvEditor(s, pos);
+      bindTextTap(statLabel, onTapStat);
+      bindModTap(
+        this.ivStatValueTexts[s],
+        onTapStat,
+        new Phaser.Geom.Rectangle(0, 0, 120, 80),
+      );
+
       this.add(statLabel);
       this.add(this.ivStatValueTexts[s]);
     }
+  }
+
+  public bindSpeciesIvs(getSpeciesId: () => SpeciesId | undefined, onUpdated?: () => void): void {
+    this.getSpeciesIdFn = getSpeciesId;
+    this.onIvsEditedFn = onUpdated ?? null;
+  }
+
+  private openSpeciesIvEditor(stat: PermanentStat, pos: { x: number; y: number }): void {
+    const rawId = this.getSpeciesIdFn?.();
+    if (!rawId || !globalScene.gameData) {
+      return;
+    }
+    const rootId = speciesDataRegistry.getSpecies(rawId).getRootSpeciesId();
+    const dex = globalScene.gameData.dexData[rootId];
+    if (!dex) {
+      return;
+    }
+    const applyIv = (targetStat: PermanentStat | "all", val: number) => {
+      for (const id of [rootId, rawId]) {
+        const entry = globalScene.gameData.dexData[id];
+        if (!entry) {
+          continue;
+        }
+        if (targetStat === "all") {
+          for (const st of PERMANENT_STATS) {
+            entry.ivs[st] = val;
+          }
+        } else {
+          entry.ivs[targetStat] = val;
+        }
+      }
+      saveModSystemData();
+      this.updateIvs(dex.ivs);
+      this.onIvsEditedFn?.();
+    };
+    inlineMod.openNumber({
+      pos,
+      title: `${i18next.t(getStatKey(stat))} IV`,
+      value: dex.ivs[stat] ?? 0,
+      min: 0,
+      max: 31,
+      steps: [
+        { label: "0", setValue: 0 },
+        { label: "-1", delta: -1 },
+        { label: "+1", delta: 1 },
+        { label: "31", setValue: 31 },
+        {
+          label: "ALL31",
+          action: () => {
+            applyIv("all", 31);
+            return 31;
+          },
+        },
+      ],
+      onChange: val => applyIv(stat, val),
+    });
   }
 
   public updateIvs(ivs: number[] | null, originalIvs?: number[]): void {

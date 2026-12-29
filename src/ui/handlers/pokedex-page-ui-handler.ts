@@ -30,7 +30,7 @@ import { DexAttr } from "#enums/dex-attr";
 import { LearnableMoveSource } from "#enums/learnable-move-source";
 import { ModifierTier } from "#enums/modifier-tier";
 import type { MoveId } from "#enums/move-id";
-import type { Nature } from "#enums/nature";
+import { Nature } from "#enums/nature";
 import { Passive as PassiveAttr } from "#enums/passive";
 import { PokemonType } from "#enums/pokemon-type";
 import { SpeciesId } from "#enums/species-id";
@@ -53,6 +53,15 @@ import type {
   PokedexShowTextOptions,
 } from "#types/ui-types";
 import { BaseStatsOverlay } from "#ui/base-stats-overlay";
+import {
+  bindModTap,
+  bindTextTap,
+  inlineMod,
+  openSpeciesCandyEditor,
+  saveModSystemData,
+  toggleStarterEggMove,
+  unlockStarterSpecies,
+} from "#ui/inline-mod";
 import { getLearnableMoveSourceIconFrame } from "#ui/learnable-move-utils";
 import { MessageUiHandler } from "#ui/message-ui-handler";
 import { MoveInfoOverlay } from "#ui/move-info-overlay";
@@ -370,10 +379,31 @@ export class PokedexPageUiHandler extends MessageUiHandler {
         ignoreTimeTint: true,
       })
       .setRenderNodeRole("BatchHandler", globalScene.spriteBatchHandler);
+    bindModTap(this.pokemonSprite, () => {
+      if (!this.starterId) {
+        return;
+      }
+      if (!this.isCaught()) {
+        unlockStarterSpecies(this.starterId, false, () => {
+          this.starterSetup();
+          this.setSpecies();
+        });
+      } else {
+        this.processInput(Button.CYCLE_SHINY);
+      }
+    });
     this.starterSelectContainer.add(this.pokemonSprite);
 
     this.pokemonNumberText = addTextObject(41, 1, "0000", TextStyle.SUMMARY_DEX_NUM) //
       .setOrigin(1, 0);
+    bindTextTap(this.pokemonNumberText, () => {
+      if (this.starterId) {
+        unlockStarterSpecies(this.starterId, true, () => {
+          this.starterSetup();
+          this.setSpecies();
+        });
+      }
+    });
     this.starterSelectContainer.add(this.pokemonNumberText);
 
     this.pokemonNameText = addTextObject(6, 112, "", TextStyle.SUMMARY) //
@@ -409,6 +439,14 @@ export class PokedexPageUiHandler extends MessageUiHandler {
       fontSize: "56px",
     }) //
       .setOrigin(0);
+    bindTextTap(this.pokemonUncaughtText, () => {
+      if (this.starterId) {
+        unlockStarterSpecies(this.starterId, false, () => {
+          this.starterSetup();
+          this.setSpecies();
+        });
+      }
+    });
     this.starterSelectContainer.add(this.pokemonUncaughtText);
 
     const starterBoxContainer = globalScene.add.container(speciesContainerX + 6, 9); // 115
@@ -479,6 +517,18 @@ export class PokedexPageUiHandler extends MessageUiHandler {
     this.pokemonCandyContainer.add(this.pokemonCandyCountText);
 
     this.pokemonCandyContainer.setInteractive(new Phaser.Geom.Rectangle(0, 0, 30, 20), Phaser.Geom.Rectangle.Contains);
+    bindModTap(
+      this.pokemonCandyContainer,
+      pos => {
+        if (this.starterId) {
+          openSpeciesCandyEditor(this.starterId, pos, () => {
+            this.starterSetup();
+            this.setSpecies();
+          });
+        }
+      },
+      new Phaser.Geom.Rectangle(0, 0, 34, 20),
+    );
     this.starterSelectContainer.add(this.pokemonCandyContainer);
 
     this.pokemonFormText = addTextObject(6, 42, "Form", TextStyle.WINDOW_ALT, { fontSize: "42px" }) //
@@ -502,6 +552,24 @@ export class PokedexPageUiHandler extends MessageUiHandler {
 
     this.pokemonCaughtCountText = addTextObject(24, 4, "0", TextStyle.WINDOW_ALT) //
       .setOrigin(0);
+    bindTextTap(this.pokemonCaughtCountText, pos => {
+      if (!this.species) {
+        return;
+      }
+      const dex = globalScene.gameData.dexData[this.species.speciesId];
+      inlineMod.openNumber({
+        pos,
+        title: "Caught",
+        value: dex.caughtCount,
+        min: 0,
+        max: 999999,
+        onChange: val => {
+          dex.caughtCount = val;
+          saveModSystemData();
+          this.pokemonCaughtCountText.setText(`${val}`);
+        },
+      });
+    });
     this.pokemonCaughtHatchedContainer.add(this.pokemonCaughtCountText);
 
     this.pokemonHatchedIcon = globalScene.add //
@@ -518,12 +586,52 @@ export class PokedexPageUiHandler extends MessageUiHandler {
         .setScale(1)
         .setFrame(getVariantIcon(i as Variant))
         .setVisible(false);
+      bindModTap(pokemonShinyIcon, () => {
+        if (!this.species) {
+          return;
+        }
+        const vBit = i === 2 ? DexAttr.VARIANT_3 : i === 1 ? DexAttr.VARIANT_2 : DexAttr.DEFAULT_VARIANT;
+        for (const id of [this.species.speciesId, this.starterId]) {
+          const entry = globalScene.gameData.dexData[id];
+          if (!entry) {
+            continue;
+          }
+          if (entry.caughtAttr & vBit) {
+            entry.caughtAttr &= ~vBit;
+          } else {
+            entry.seenAttr |= DexAttr.SHINY | vBit;
+            entry.caughtAttr |= DexAttr.SHINY | vBit;
+          }
+        }
+        this.getUi().playSelect();
+        saveModSystemData();
+        this.starterSetup();
+        this.setSpecies();
+      });
       this.pokemonCaughtHatchedContainer.add(pokemonShinyIcon);
       this.pokemonShinyIcons.push(pokemonShinyIcon);
     }
 
     this.pokemonHatchedCountText = addTextObject(24, 19, "0", TextStyle.WINDOW_ALT) //
       .setOrigin(0);
+    bindTextTap(this.pokemonHatchedCountText, pos => {
+      if (!this.species) {
+        return;
+      }
+      const dex = globalScene.gameData.dexData[this.starterId];
+      inlineMod.openNumber({
+        pos,
+        title: "Hatched",
+        value: dex.hatchedCount,
+        min: 0,
+        max: 999999,
+        onChange: val => {
+          dex.hatchedCount = val;
+          saveModSystemData();
+          this.pokemonHatchedCountText.setText(`${val}`);
+        },
+      });
+    });
     this.pokemonCaughtHatchedContainer.add(this.pokemonHatchedCountText);
 
     // The font size should be set per language
@@ -670,6 +778,10 @@ export class PokedexPageUiHandler extends MessageUiHandler {
     this.initPromptSprite(this.starterSelectMessageBoxContainer);
 
     this.statsContainer = new StatsContainer(6, 16);
+    this.statsContainer.bindSpeciesIvs(
+      () => this.starterId,
+      () => this.showStats(),
+    );
 
     globalScene.add.existing(this.statsContainer);
 
@@ -709,6 +821,18 @@ export class PokedexPageUiHandler extends MessageUiHandler {
     this.scale = getTextStyleOptions(TextStyle.WINDOW).scale;
     this.menuBg = addWindow(width - 83, 0, this.optionSelectText.displayWidth + 19 + 24 * this.scale, height - 2) //
       .setOrigin(0);
+    bindModTap(this.menuBg, (_pos, pointer) => {
+      if (!this.menuContainer.visible || this.blockInput) {
+        return;
+      }
+      const scaleY = globalScene.game.canvas.height / globalScene.scaledCanvas.height;
+      const localY = pointer.y / scaleY - (this.menuBg.y + 6);
+      const row = Math.floor(localY / 14);
+      if (row >= 0 && row < this.menuOptions.length) {
+        this.setCursor(row);
+        this.processInput(Button.ACTION);
+      }
+    });
 
     this.optionSelectText.setPosition(this.menuBg.x + 10 + 24 * this.scale, this.menuBg.y + 6);
 
@@ -1348,7 +1472,14 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                   const item: OptionSelectItem = {
                     label: allMoves[m].name,
                     color: this.hasEggMoves[i] ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                    handler: () => false,
+                    keepOpen: true,
+                    noSoundEffects: true,
+                    handler: () => {
+                      const unlocked = toggleStarterEggMove(this.starterId, i);
+                      this.hasEggMoves[i] = unlocked;
+                      item.color = unlocked ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
+                      return true;
+                    },
                     onHover: () => this.moveInfoOverlay.show(allMoves[m]),
                   };
                   return item;
@@ -1360,12 +1491,22 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                   handler: () => false,
                   onHover: () => this.moveInfoOverlay.clear(),
                 },
-                {
-                  label: allMoves[this.eggMoves[3]].name,
-                  color: this.hasEggMoves[3] ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                  handler: () => false,
-                  onHover: () => this.moveInfoOverlay.show(allMoves[this.eggMoves[3]]),
-                },
+                (() => {
+                  const rareItem: OptionSelectItem = {
+                    label: allMoves[this.eggMoves[3]].name,
+                    color: this.hasEggMoves[3] ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
+                    keepOpen: true,
+                    noSoundEffects: true,
+                    handler: () => {
+                      const unlocked = toggleStarterEggMove(this.starterId, 3);
+                      this.hasEggMoves[3] = unlocked;
+                      rareItem.color = unlocked ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
+                      return true;
+                    },
+                    onHover: () => this.moveInfoOverlay.show(allMoves[this.eggMoves[3]]),
+                  };
+                  return rareItem;
+                })(),
                 {
                   label: i18next.t("menu:cancel"),
                   handler: () => {
@@ -1478,21 +1619,39 @@ export class PokedexPageUiHandler extends MessageUiHandler {
               // TODO: can `this.ability1` be `undefined`?
               if (this.ability1) {
                 const ability = allAbilities.at(this.ability1) ?? { name: "", description: "" };
-                options.push({
+                const ab1Item: OptionSelectItem = {
                   label: ability.name,
                   color: this.hasAbilities[0] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                  handler: () => false,
+                  keepOpen: true,
+                  handler: () => {
+                    const sd = globalScene.gameData.starterData[this.starterId];
+                    sd.abilityAttr ^= AbilityAttr.ABILITY_1;
+                    this.hasAbilities[0] = sd.abilityAttr & AbilityAttr.ABILITY_1;
+                    ab1Item.color = this.hasAbilities[0] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
+                    saveModSystemData();
+                    return true;
+                  },
                   onHover: () => this.infoOverlay.show(ability.description),
-                });
+                };
+                options.push(ab1Item);
               }
               if (this.ability2) {
                 const ability = allAbilities.at(this.ability2) ?? { name: "", description: "" };
-                options.push({
+                const ab2Item: OptionSelectItem = {
                   label: ability.name,
                   color: this.hasAbilities[1] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                  handler: () => false,
+                  keepOpen: true,
+                  handler: () => {
+                    const sd = globalScene.gameData.starterData[this.starterId];
+                    sd.abilityAttr ^= AbilityAttr.ABILITY_2;
+                    this.hasAbilities[1] = sd.abilityAttr & AbilityAttr.ABILITY_2;
+                    ab2Item.color = this.hasAbilities[1] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
+                    saveModSystemData();
+                    return true;
+                  },
                   onHover: () => this.infoOverlay.show(ability.description),
-                });
+                };
+                options.push(ab2Item);
               }
 
               if (this.abilityHidden) {
@@ -1504,12 +1663,21 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                   onHover: () => this.infoOverlay.clear(),
                 });
                 const ability = allAbilities.at(this.abilityHidden) ?? { name: "", description: "" };
-                options.push({
+                const haItem: OptionSelectItem = {
                   label: ability.name,
                   color: this.hasAbilities[2] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                  handler: () => false,
+                  keepOpen: true,
+                  handler: () => {
+                    const sd = globalScene.gameData.starterData[this.starterId];
+                    sd.abilityAttr ^= AbilityAttr.ABILITY_HIDDEN;
+                    this.hasAbilities[2] = sd.abilityAttr & AbilityAttr.ABILITY_HIDDEN;
+                    haItem.color = this.hasAbilities[2] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
+                    saveModSystemData();
+                    return true;
+                  },
                   onHover: () => this.infoOverlay.show(ability.description),
-                });
+                };
+                options.push(haItem);
               }
 
               if (this.passive) {
@@ -1521,12 +1689,21 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                   onHover: () => this.infoOverlay.clear(),
                 });
                 const ability = allAbilities.at(this.passive) ?? { name: "", description: "" };
-                options.push({
+                const pasItem: OptionSelectItem = {
                   label: ability.name,
                   color: this.hasPassive ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                  handler: () => false,
+                  keepOpen: true,
+                  handler: () => {
+                    const sd = globalScene.gameData.starterData[this.starterId];
+                    this.hasPassive = !this.hasPassive;
+                    sd.passiveAttr = this.hasPassive ? PassiveAttr.UNLOCKED | PassiveAttr.ENABLED : 0;
+                    pasItem.color = this.hasPassive ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
+                    saveModSystemData();
+                    return true;
+                  },
                   onHover: () => this.infoOverlay.show(ability.description),
-                });
+                };
+                options.push(pasItem);
               }
 
               options.push({
@@ -1800,14 +1977,21 @@ export class PokedexPageUiHandler extends MessageUiHandler {
             this.blockInput = true;
             ui.setMode(UiMode.POKEDEX_PAGE, "refresh").then(() => {
               const starterDexEntry = globalScene.gameData.dexData[this.getStarterSpeciesId(this.species.speciesId)];
-              const natures = globalScene.gameData.getNaturesForAttr(starterDexEntry.natureAttr);
+              const allNatures = getEnumValues(Nature);
               const optionSelectConfig: OptionSelectModeConfig = {
-                options: natures
+                options: allNatures
                   .map((n: Nature) => {
+                    const bit = 1 << (n + 1);
                     const option: OptionSelectItem = {
                       label: getNatureName(n, true, true, true),
+                      color: starterDexEntry.natureAttr & bit ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
+                      keepOpen: true,
                       handler: () => {
-                        return false;
+                        starterDexEntry.natureAttr ^= bit;
+                        option.color =
+                          starterDexEntry.natureAttr & bit ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
+                        saveModSystemData();
+                        return true;
                       },
                     };
                     return option;

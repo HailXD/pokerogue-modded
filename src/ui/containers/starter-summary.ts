@@ -18,6 +18,17 @@ import type { StarterMoveset, StarterPreferences } from "#types/save-data";
 import type { DefinedSpeciesDetails } from "#types/starter-select-types";
 import type { StarterSpeciesId } from "#types/starter-species-id";
 import {
+  bindModTap,
+  bindTextTap,
+  inlineMod,
+  type InlinePoint,
+  openSpeciesCandyEditor,
+  saveModSystemData,
+  toggleAllStarterEggMoves,
+  toggleStarterEggMove,
+  unlockStarterSpecies,
+} from "#ui/inline-mod";
+import {
   getDexAttrFromPreferences,
   getFriendship,
   getStarterData,
@@ -33,6 +44,19 @@ import i18next from "i18next";
 import type { GameObjects } from "phaser";
 import Phaser from "phaser";
 import type BBCodeText from "phaser4-rex-plugins/plugins/bbcodetext";
+
+export interface StarterSummaryModHooks {
+  onRefresh: () => void;
+  onFullRefresh: () => void;
+  onCycleShiny: () => void;
+  onCycleAbility: () => void;
+  onPickNature: (pos: InlinePoint) => void;
+  onCycleGender: () => void;
+  onCycleForm: () => void;
+  onPickTera: (pos: InlinePoint) => void;
+  onPickStarterMove: (slot: number, pos: InlinePoint) => void;
+  onToggleIvs: () => void;
+}
 
 export class StarterSummary extends Phaser.GameObjects.Container {
   private readonly pokemonSprite: Phaser.GameObjects.Sprite;
@@ -96,6 +120,7 @@ export class StarterSummary extends Phaser.GameObjects.Container {
   private readonly pokemonPreferencesContainer: GameObjects.Container;
 
   private speciesId: StarterSpeciesId;
+  private modHooks: StarterSummaryModHooks | null = null;
 
   constructor(x: number, y: number) {
     super(globalScene, x, y);
@@ -218,6 +243,191 @@ export class StarterSummary extends Phaser.GameObjects.Container {
       this.pokemonEggMovesContainer,
       this.statsContainer,
     ]);
+
+    this.setupModInteractions();
+  }
+
+  public bindModHooks(hooks: StarterSummaryModHooks): void {
+    this.modHooks = hooks;
+  }
+
+  private setupModInteractions(): void {
+    this.statsContainer.bindSpeciesIvs(
+      () => this.speciesId,
+      () => this.modHooks?.onRefresh(),
+    );
+
+    bindTextTap(this.pokemonUncaughtText, () => {
+      if (this.speciesId) {
+        unlockStarterSpecies(this.speciesId, false, () => this.modHooks?.onFullRefresh());
+      }
+    });
+
+    bindTextTap(this.pokemonNumberText, () => {
+      if (!this.speciesId) {
+        return;
+      }
+      if (!globalScene.gameData.dexData[this.speciesId]?.caughtAttr) {
+        unlockStarterSpecies(this.speciesId, true, () => this.modHooks?.onFullRefresh());
+      } else {
+        this.modHooks?.onCycleShiny();
+      }
+    });
+
+    bindModTap(this.pokemonSprite, () => {
+      if (!this.speciesId) {
+        return;
+      }
+      if (!globalScene.gameData.dexData[this.speciesId]?.caughtAttr) {
+        unlockStarterSpecies(this.speciesId, false, () => this.modHooks?.onFullRefresh());
+      } else {
+        this.modHooks?.onCycleShiny();
+      }
+    });
+
+    bindModTap(this.pokemonShinyIcon, () => {
+      if (this.speciesId) {
+        this.modHooks?.onCycleShiny();
+      }
+    });
+
+    bindModTap(
+      this.pokemonCandyContainer,
+      pos => {
+        if (this.speciesId) {
+          openSpeciesCandyEditor(this.speciesId, pos, () => this.modHooks?.onFullRefresh());
+        }
+      },
+      new Phaser.Geom.Rectangle(0, 0, 34, 20),
+    );
+
+    bindTextTap(this.eggMovesLabel, () => {
+      if (this.speciesId && Object.hasOwn(speciesEggMoves, this.speciesId)) {
+        toggleAllStarterEggMoves(this.speciesId, () => this.modHooks?.onRefresh());
+      }
+    });
+
+    for (let em = 0; em < 4; em++) {
+      bindModTap(this.pokemonEggMoveBgs[em], () => {
+        if (this.speciesId && Object.hasOwn(speciesEggMoves, this.speciesId)) {
+          toggleStarterEggMove(this.speciesId, em, () => this.modHooks?.onRefresh());
+        }
+      });
+    }
+
+    for (let m = 0; m < 4; m++) {
+      bindModTap(this.pokemonMoveBgs[m], pos => {
+        if (this.speciesId) {
+          this.modHooks?.onPickStarterMove(m, pos);
+        }
+      });
+    }
+
+    const cyclePassive = () => {
+      if (!this.speciesId) {
+        return;
+      }
+      const sd = globalScene.gameData.starterData[this.speciesId];
+      if (!sd) {
+        return;
+      }
+      if (!sd.passiveAttr) {
+        sd.passiveAttr = Passive.UNLOCKED | Passive.ENABLED;
+      } else if (sd.passiveAttr & Passive.ENABLED) {
+        sd.passiveAttr = Passive.UNLOCKED;
+      } else {
+        sd.passiveAttr = 0;
+      }
+      globalScene.ui?.playSelect();
+      saveModSystemData();
+      this.modHooks?.onFullRefresh();
+    };
+    bindTextTap(this.pokemonPassiveLabelText, cyclePassive);
+    bindModTap(this.pokemonPassiveText, cyclePassive, new Phaser.Geom.Rectangle(0, 0, 250, 55));
+    bindModTap(this.pokemonPassiveLockedIcon, cyclePassive);
+    bindModTap(this.pokemonPassiveDisabledIcon, cyclePassive);
+
+    const cycleAb = () => {
+      if (this.speciesId) {
+        this.modHooks?.onCycleAbility();
+      }
+    };
+    bindTextTap(this.pokemonAbilityLabelText, cycleAb);
+    bindModTap(this.pokemonAbilityText, cycleAb, new Phaser.Geom.Rectangle(0, 0, 250, 55));
+
+    const pickNature = (pos: InlinePoint) => {
+      if (this.speciesId) {
+        this.modHooks?.onPickNature(pos);
+      }
+    };
+    bindTextTap(this.pokemonNatureLabelText, pickNature);
+    bindModTap(this.pokemonNatureText, pickNature, new Phaser.Geom.Rectangle(0, 0, 260, 55));
+
+    bindTextTap(this.pokemonGenderText, () => {
+      if (this.speciesId) {
+        this.modHooks?.onCycleGender();
+      }
+    });
+
+    bindTextTap(this.pokemonFormText, () => {
+      if (this.speciesId) {
+        this.modHooks?.onCycleForm();
+      }
+    });
+
+    bindModTap(this.teraIcon, pos => {
+      if (this.speciesId) {
+        this.modHooks?.onPickTera(pos);
+      }
+    });
+
+    const toggleIvView = () => {
+      if (this.speciesId) {
+        this.modHooks?.onToggleIvs();
+      }
+    };
+    bindTextTap(this.pokemonGrowthRateLabelText, toggleIvView);
+    bindTextTap(this.pokemonGrowthRateText, toggleIvView);
+    bindTextTap(this.pokemonLuckLabelText, () => this.modHooks?.onCycleShiny());
+    bindTextTap(this.pokemonLuckText, () => this.modHooks?.onCycleShiny());
+
+    bindTextTap(this.pokemonCaughtCountText, pos => {
+      if (!this.speciesId) {
+        return;
+      }
+      const dex = globalScene.gameData.dexData[this.speciesId];
+      inlineMod.openNumber({
+        pos,
+        title: "Caught",
+        value: dex.caughtCount,
+        min: 0,
+        max: 999999,
+        onChange: val => {
+          dex.caughtCount = val;
+          saveModSystemData();
+          this.pokemonCaughtCountText.setText(`${val}`);
+        },
+      });
+    });
+
+    bindTextTap(this.pokemonHatchedCountText, pos => {
+      if (!this.speciesId) {
+        return;
+      }
+      const dex = globalScene.gameData.dexData[this.speciesId];
+      inlineMod.openNumber({
+        pos,
+        title: "Hatched",
+        value: dex.hatchedCount,
+        min: 0,
+        max: 999999,
+        onChange: val => {
+          dex.hatchedCount = val;
+          saveModSystemData();
+          this.pokemonHatchedCountText.setText(`${val}`);
+        },
+      });
+    });
   }
 
   private setupPokemonPreferencesContainer(): GameObjects.Container {

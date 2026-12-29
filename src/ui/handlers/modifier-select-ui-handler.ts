@@ -14,6 +14,7 @@ import type { ModifierTypeOption } from "#modifiers/modifier-type";
 import { getPlayerShopModifierTypeOptionsForWave, TmModifierType } from "#modifiers/modifier-type";
 import type { ModifierSelectCallback } from "#phases/select-modifier-phase";
 import { AwaitableUiHandler } from "#ui/awaitable-ui-handler";
+import { bindTextTap, inlineMod } from "#ui/inline-mod";
 import { MoveInfoOverlay } from "#ui/move-info-overlay";
 import { addTextObject, getModifierTierTextTint, getTextColor, getTextStyleOptions, getTextWithColors } from "#ui/text";
 import { fixedInt, formatMoney, NumberHolder } from "#utils/common";
@@ -106,6 +107,24 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
     this.rerollCostText.setName("text-reroll-cost");
     this.rerollCostText.setOrigin(0, 0);
     this.rerollCostText.setPositionRelative(rerollButtonText, rerollButtonText.displayWidth + 5, 1);
+    bindTextTap(this.rerollCostText, pos => {
+      inlineMod.openNumber({
+        pos,
+        title: "Reroll Cost",
+        value: Math.max(0, this.rerollCost),
+        min: 0,
+        max: Number.MAX_SAFE_INTEGER,
+        steps: [
+          { label: "FREE", setValue: 0 },
+          { label: "-500", delta: -500 },
+          { label: "+500", delta: 500 },
+        ],
+        onChange: val => {
+          this.rerollCost = val;
+          this.updateRerollCostText();
+        },
+      });
+    });
     this.rerollButtonContainer.add(this.rerollCostText);
 
     this.lockRarityButtonContainer = globalScene.add.container(16, OPTION_BUTTON_YPOSITION);
@@ -119,6 +138,11 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
       TextStyle.PARTY,
     );
     this.lockRarityButtonText.setOrigin(0, 0);
+    bindTextTap(this.lockRarityButtonText, () => {
+      globalScene.lockModifierTiers = !globalScene.lockModifierTiers;
+      this.updateLockRaritiesText();
+      this.getUi().playSelect();
+    });
     this.lockRarityButtonContainer.add(this.lockRarityButtonText);
 
     this.continueButtonContainer = globalScene.add.container(
@@ -849,6 +873,24 @@ class ModifierOption extends Phaser.GameObjects.Container {
 
       this.itemCostText.setOrigin(0.5, 0);
       this.itemCostText.setAlpha(0);
+      bindTextTap(this.itemCostText, pos => {
+        inlineMod.openNumber({
+          pos,
+          title: this.modifierTypeOption.type?.name ?? "Price",
+          value: this.modifierTypeOption.cost,
+          min: 0,
+          max: Number.MAX_SAFE_INTEGER,
+          steps: [
+            { label: "FREE", setValue: 0 },
+            { label: "-50%", delta: -Math.max(1, Math.round(this.modifierTypeOption.cost * 0.5)) },
+            { label: "+1K", delta: 1000 },
+          ],
+          onChange: val => {
+            this.modifierTypeOption.cost = val;
+            this.updateCostText();
+          },
+        });
+      });
       this.add(this.itemCostText);
 
       this.updateCostText();

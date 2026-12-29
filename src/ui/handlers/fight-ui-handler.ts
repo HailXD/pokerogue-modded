@@ -14,6 +14,7 @@ import { UiMode } from "#enums/ui-mode";
 import type { EnemyPokemon, Pokemon } from "#field/pokemon";
 import type { PokemonMove } from "#moves/pokemon-move";
 import type { CommandPhase } from "#phases/command-phase";
+import { bindModTap, bindTextTap, openMovePicker, openMovePpEditor } from "#ui/inline-mod";
 import { MoveInfoOverlay } from "#ui/move-info-overlay";
 import { addTextObject, getTextColor } from "#ui/text";
 import { UiHandler } from "#ui/ui-handler";
@@ -101,6 +102,31 @@ export class FightUiHandler extends UiHandler implements InfoToggle {
       this.accuracyLabel,
       this.accuracyText,
     ]);
+
+    const editActiveMovePp = (pos: { x: number; y: number }) => {
+      const phase = globalScene.phaseManager.getCurrentPhase();
+      if (phase?.is("CommandPhase")) {
+        const pokemon = phase.getPokemon();
+        openMovePpEditor(pokemon, this.getCursor(), pos, () => this.setMoveInfo(this.getCursor()));
+      }
+    };
+    const editActiveMove = (pos: { x: number; y: number }) => {
+      const phase = globalScene.phaseManager.getCurrentPhase();
+      if (phase?.is("CommandPhase")) {
+        const pokemon = phase.getPokemon();
+        openMovePicker(pokemon, this.getCursor(), pos, () => {
+          this.movesContainer.removeAll(true);
+          this.displayMoves();
+          this.setMoveInfo(this.getCursor());
+        });
+      }
+    };
+    bindTextTap(this.ppLabel, editActiveMovePp);
+    bindTextTap(this.ppText, editActiveMovePp);
+    bindModTap(this.typeIcon, editActiveMove);
+    bindModTap(this.moveCategoryIcon, editActiveMove);
+    bindTextTap(this.powerLabel, editActiveMove);
+    bindTextTap(this.powerText, editActiveMove);
 
     // prepare move overlay
     this.moveInfoOverlay = new MoveInfoOverlay({
@@ -358,6 +384,21 @@ export class FightUiHandler extends UiHandler implements InfoToggle {
           .setName(pokemonMove.getName())
           .setColor(this.getMoveColor(pokemon, pokemonMove) ?? moveText.style.color);
       }
+
+      bindTextTap(moveText, (pos, pointer) => {
+        if (moveIndex >= pokemon.getMoveset().length || pointer.rightButtonDown()) {
+          openMovePicker(pokemon, moveIndex, pos, () => {
+            this.movesContainer.removeAll(true);
+            this.displayMoves();
+            this.setMoveInfo(this.getCursor());
+          });
+          return;
+        }
+        if (this.getCursor() !== moveIndex) {
+          this.setCursor(moveIndex);
+          this.getUi().playSelect();
+        }
+      });
 
       this.movesContainer.add(moveText);
     }

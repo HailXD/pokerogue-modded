@@ -28,6 +28,16 @@ import type { CommandPhase } from "#phases/command-phase";
 import { getVariantTint } from "#sprites/variant";
 import type { TurnMove } from "#types/turn-move";
 import type { ConfirmModeConfig, ShowTextOptions } from "#types/ui-types";
+import {
+  bindModTap,
+  bindTextTap,
+  cyclePokemonGender,
+  cyclePokemonShiny,
+  cyclePokemonStatus,
+  openPokemonHpEditor,
+  openPokemonLevelEditor,
+  openPokemonQuickMod,
+} from "#ui/inline-mod";
 import { getLearnableMoveSourceIconFrame } from "#ui/learnable-move-utils";
 import { MessageUiHandler } from "#ui/message-ui-handler";
 import { MoveInfoOverlay } from "#ui/move-info-overlay";
@@ -247,6 +257,13 @@ export class PartyUiHandler extends MessageUiHandler {
     this.message = partyMessageText;
 
     const partyCancelButton = new PartyCancelButton(291, -16);
+    bindModTap(
+      partyCancelButton,
+      () => {
+        this.processInput(Button.CANCEL);
+      },
+      new Phaser.Geom.Rectangle(-28, -12, 56, 24),
+    );
     partyContainer.add(partyCancelButton);
 
     this.partyCancelButton = partyCancelButton;
@@ -1205,6 +1222,18 @@ export class PartyUiHandler extends MessageUiHandler {
         this.partyUiMode,
         this.tmMoveId,
         this.modifierItemId,
+        {
+          onRefresh: () => {
+            this.clearPartySlots();
+            this.populatePartySlots();
+          },
+          onSelectSlot: idx => {
+            if (!this.optionsMode) {
+              this.setCursor(idx);
+              this.getUi().playSelect();
+            }
+          },
+        },
       );
       globalScene.add.existing(partySlot);
       this.partySlotsContainer.add(partySlot);
@@ -2002,6 +2031,9 @@ class PartySlot extends Phaser.GameObjects.Container {
   private slotBgKey: string;
   private pokemonIcon: Phaser.GameObjects.Container;
   private readonly iconAnimHandler: PokemonIconAnimHelper;
+  private readonly slotIdx: number;
+  private readonly onRefresh?: () => void;
+  private readonly onSelectSlot?: (idx: number) => void;
 
   constructor(
     slotIndex: number,
@@ -2010,6 +2042,7 @@ class PartySlot extends Phaser.GameObjects.Container {
     partyUiMode: PartyUiMode,
     tmMoveId: MoveId,
     modifierItemId: EvolutionItem | FormChangeItem | undefined,
+    modCallbacks?: { onRefresh?: () => void; onSelectSlot?: (idx: number) => void },
   ) {
     const isBenched = slotIndex >= globalScene.currentBattle.getBattlerCount();
     const isDoubleBattle = globalScene.currentBattle.double;
@@ -2040,6 +2073,9 @@ class PartySlot extends Phaser.GameObjects.Container {
     this.isBenched = isBenched;
     this.pokemon = pokemon;
     this.iconAnimHandler = iconAnimHandler;
+    this.slotIdx = slotIndex;
+    this.onRefresh = modCallbacks?.onRefresh;
+    this.onSelectSlot = modCallbacks?.onSelectSlot;
 
     this.setup(partyUiMode, tmMoveId, modifierItemId);
   }
@@ -2059,6 +2095,13 @@ class PartySlot extends Phaser.GameObjects.Container {
     const fullSlotBgKey = this.pokemon.hp ? this.slotBgKey : `${this.slotBgKey}${"_fnt"}`;
     this.slotBg = globalScene.add.sprite(0, 0, this.slotBgKey, fullSlotBgKey);
     this.slotBg.setOrigin(0);
+    bindModTap(this.slotBg, pos => {
+      if (this.selected) {
+        openPokemonQuickMod(this.pokemon, pos, this.onRefresh);
+      } else {
+        this.onSelectSlot?.(this.slotIdx);
+      }
+    });
     this.add(this.slotBg);
 
     const genderSymbol = getGenderSymbol(this.pokemon.getGender(true));
@@ -2115,9 +2158,15 @@ class PartySlot extends Phaser.GameObjects.Container {
 
     this.slotPb = globalScene.add.sprite(0, 0, "party_pb");
     this.slotPb.setPosition(slotPb.x, slotPb.y);
+    bindModTap(this.slotPb, pos => openPokemonQuickMod(this.pokemon, pos, this.onRefresh));
     this.add(this.slotPb);
 
     this.pokemonIcon = globalScene.addPokemonIcon(this.pokemon, this.slotPb.x, this.slotPb.y, 0.5, 0.5, true);
+    bindModTap(
+      this.pokemonIcon,
+      pos => openPokemonQuickMod(this.pokemon, pos, this.onRefresh),
+      new Phaser.Geom.Rectangle(-10, -10, 20, 20),
+    );
     this.add(this.pokemonIcon);
 
     this.iconAnimHandler.addOrUpdate(this.pokemonIcon, PokemonIconAnimMode.PASSIVE);
@@ -2156,6 +2205,9 @@ class PartySlot extends Phaser.GameObjects.Container {
     )
       .setPositionRelative(slotLevelLabel, levelTextToLevelLabelOffset.x, levelTextToLevelLabelOffset.y)
       .setOrigin(0, 0.25);
+    bindTextTap(this.slotName, pos => openPokemonQuickMod(this.pokemon, pos, this.onRefresh));
+    bindModTap(slotLevelLabel, pos => openPokemonLevelEditor(this.pokemon, pos, this.onRefresh));
+    bindTextTap(slotLevelText, pos => openPokemonLevelEditor(this.pokemon, pos, this.onRefresh));
     slotInfoContainer.add([this.slotName, slotLevelLabel, slotLevelText]);
 
     if (genderSymbol) {
@@ -2164,6 +2216,7 @@ class PartySlot extends Phaser.GameObjects.Container {
         .setShadowColor(getGenderColor(this.pokemon.getGender(true), true))
         .setPositionRelative(slotLevelLabel, genderTextToLevelLabelOffset.x, genderTextToLevelLabelOffset.y)
         .setOrigin(0, 0.25);
+      bindTextTap(slotGenderText, () => cyclePokemonGender(this.pokemon, this.onRefresh));
       slotInfoContainer.add(slotGenderText);
     }
 
@@ -2182,6 +2235,7 @@ class PartySlot extends Phaser.GameObjects.Container {
         .setFrame(StatusEffect[this.pokemon.status?.effect].toLowerCase())
         .setOrigin(0)
         .setPositionRelative(slotLevelLabel, statusIconToLevelLabelOffset.x, statusIconToLevelLabelOffset.y);
+      bindModTap(statusIndicator, () => cyclePokemonStatus(this.pokemon, this.onRefresh));
       slotInfoContainer.add(statusIndicator);
     }
 
@@ -2194,6 +2248,7 @@ class PartySlot extends Phaser.GameObjects.Container {
         .setOrigin(0)
         .setPositionRelative(this.slotName, shinyIconToNameOffset.x, shinyIconToNameOffset.y)
         .setTint(getVariantTint(largeIconTint));
+      bindModTap(shinyStar, () => cyclePokemonShiny(this.pokemon, false, this.onRefresh));
       slotInfoContainer.add(shinyStar);
 
       if (doubleShiny) {
@@ -2202,6 +2257,7 @@ class PartySlot extends Phaser.GameObjects.Container {
           .setOrigin(0)
           .setPosition(shinyStar.x, shinyStar.y)
           .setTint(getVariantTint(this.pokemon.fusionVariant));
+        bindModTap(fusionShinyStar, () => cyclePokemonShiny(this.pokemon, true, this.onRefresh));
         slotInfoContainer.add(fusionShinyStar);
       }
     }
@@ -2248,6 +2304,11 @@ class PartySlot extends Phaser.GameObjects.Container {
       this.slotHpText,
       this.slotDescriptionLabel,
     ]);
+    const onSlotHpTap = (pos: { x: number; y: number }) => openPokemonHpEditor(this.pokemon, pos, this.onRefresh);
+    bindModTap(this.slotHpLabel, onSlotHpTap);
+    bindModTap(this.slotHpBar, onSlotHpTap);
+    bindModTap(this.slotHpOverlay, onSlotHpTap);
+    bindTextTap(this.slotHpText, onSlotHpTap);
 
     if (partyUiMode === PartyUiMode.TM_MODIFIER) {
       this.slotHpLabel.setVisible(false);
