@@ -64,7 +64,9 @@ export const sharedConfig: UserConfigFnPromise = async ({ mode }) => {
 
   if (!process.env.MERGE_REPORTS) {
     opts.plugins = [
-      (await import("./plugins/vite/vite-minify-json-plugin.ts")).minifyPublicJsonFiles(),
+      ...(process.env.SKIP_ASSET_COPY
+        ? []
+        : [(await import("./plugins/vite/vite-minify-json-plugin.ts")).minifyPublicJsonFiles()]),
       (await import("./plugins/vite/namespaces-i18n-plugin.ts")).LocaleNamespace(),
       ...(process.env.VITEST ? [] : [(await import("unplugin-inline-enum/vite")).default({ scanDir: "src" })]),
       (await import("./plugins/vite/static-shell-plugin.ts")).staticShellPlugin(),
