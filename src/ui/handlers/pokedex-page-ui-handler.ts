@@ -30,7 +30,7 @@ import { DexAttr } from "#enums/dex-attr";
 import { LearnableMoveSource } from "#enums/learnable-move-source";
 import { ModifierTier } from "#enums/modifier-tier";
 import type { MoveId } from "#enums/move-id";
-import { Nature } from "#enums/nature";
+import type { Nature } from "#enums/nature";
 import { Passive as PassiveAttr } from "#enums/passive";
 import { PokemonType } from "#enums/pokemon-type";
 import { SpeciesId } from "#enums/species-id";
@@ -1472,13 +1472,12 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                   const item: OptionSelectItem = {
                     label: allMoves[m].name,
                     color: this.hasEggMoves[i] ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                    keepOpen: true,
+                    handler: () => false,
                     noSoundEffects: true,
-                    handler: () => {
+                    onTapEdit: () => {
                       const unlocked = toggleStarterEggMove(this.starterId, i);
                       this.hasEggMoves[i] = unlocked;
-                      item.color = unlocked ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
-                      return true;
+                      return unlocked ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                     },
                     onHover: () => this.moveInfoOverlay.show(allMoves[m]),
                   };
@@ -1495,13 +1494,12 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                   const rareItem: OptionSelectItem = {
                     label: allMoves[this.eggMoves[3]].name,
                     color: this.hasEggMoves[3] ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                    keepOpen: true,
+                    handler: () => false,
                     noSoundEffects: true,
-                    handler: () => {
+                    onTapEdit: () => {
                       const unlocked = toggleStarterEggMove(this.starterId, 3);
                       this.hasEggMoves[3] = unlocked;
-                      rareItem.color = unlocked ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
-                      return true;
+                      return unlocked ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                     },
                     onHover: () => this.moveInfoOverlay.show(allMoves[this.eggMoves[3]]),
                   };
@@ -1622,14 +1620,13 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                 const ab1Item: OptionSelectItem = {
                   label: ability.name,
                   color: this.hasAbilities[0] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                  keepOpen: true,
-                  handler: () => {
+                  handler: () => false,
+                  onTapEdit: () => {
                     const sd = globalScene.gameData.starterData[this.starterId];
                     sd.abilityAttr ^= AbilityAttr.ABILITY_1;
                     this.hasAbilities[0] = sd.abilityAttr & AbilityAttr.ABILITY_1;
-                    ab1Item.color = this.hasAbilities[0] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                     saveModSystemData();
-                    return true;
+                    return this.hasAbilities[0] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                   },
                   onHover: () => this.infoOverlay.show(ability.description),
                 };
@@ -1640,14 +1637,13 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                 const ab2Item: OptionSelectItem = {
                   label: ability.name,
                   color: this.hasAbilities[1] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                  keepOpen: true,
-                  handler: () => {
+                  handler: () => false,
+                  onTapEdit: () => {
                     const sd = globalScene.gameData.starterData[this.starterId];
                     sd.abilityAttr ^= AbilityAttr.ABILITY_2;
                     this.hasAbilities[1] = sd.abilityAttr & AbilityAttr.ABILITY_2;
-                    ab2Item.color = this.hasAbilities[1] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                     saveModSystemData();
-                    return true;
+                    return this.hasAbilities[1] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                   },
                   onHover: () => this.infoOverlay.show(ability.description),
                 };
@@ -1666,14 +1662,13 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                 const haItem: OptionSelectItem = {
                   label: ability.name,
                   color: this.hasAbilities[2] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                  keepOpen: true,
-                  handler: () => {
+                  handler: () => false,
+                  onTapEdit: () => {
                     const sd = globalScene.gameData.starterData[this.starterId];
                     sd.abilityAttr ^= AbilityAttr.ABILITY_HIDDEN;
                     this.hasAbilities[2] = sd.abilityAttr & AbilityAttr.ABILITY_HIDDEN;
-                    haItem.color = this.hasAbilities[2] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                     saveModSystemData();
-                    return true;
+                    return this.hasAbilities[2] > 0 ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                   },
                   onHover: () => this.infoOverlay.show(ability.description),
                 };
@@ -1692,14 +1687,13 @@ export class PokedexPageUiHandler extends MessageUiHandler {
                 const pasItem: OptionSelectItem = {
                   label: ability.name,
                   color: this.hasPassive ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                  keepOpen: true,
-                  handler: () => {
+                  handler: () => false,
+                  onTapEdit: () => {
                     const sd = globalScene.gameData.starterData[this.starterId];
                     this.hasPassive = !this.hasPassive;
                     sd.passiveAttr = this.hasPassive ? PassiveAttr.UNLOCKED | PassiveAttr.ENABLED : 0;
-                    pasItem.color = this.hasPassive ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                     saveModSystemData();
-                    return true;
+                    return this.hasPassive ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
                   },
                   onHover: () => this.infoOverlay.show(ability.description),
                 };
@@ -1977,21 +1971,14 @@ export class PokedexPageUiHandler extends MessageUiHandler {
             this.blockInput = true;
             ui.setMode(UiMode.POKEDEX_PAGE, "refresh").then(() => {
               const starterDexEntry = globalScene.gameData.dexData[this.getStarterSpeciesId(this.species.speciesId)];
-              const allNatures = getEnumValues(Nature);
+              const natures = globalScene.gameData.getNaturesForAttr(starterDexEntry.natureAttr);
               const optionSelectConfig: OptionSelectModeConfig = {
-                options: allNatures
+                options: natures
                   .map((n: Nature) => {
-                    const bit = 1 << (n + 1);
                     const option: OptionSelectItem = {
                       label: getNatureName(n, true, true, true),
-                      color: starterDexEntry.natureAttr & bit ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT,
-                      keepOpen: true,
                       handler: () => {
-                        starterDexEntry.natureAttr ^= bit;
-                        option.color =
-                          starterDexEntry.natureAttr & bit ? TextStyle.SETTINGS_VALUE : TextStyle.SHADOW_TEXT;
-                        saveModSystemData();
-                        return true;
+                        return false;
                       },
                     };
                     return option;

@@ -91,6 +91,7 @@ export interface OptionSelectItem {
    * @returns `true` to play the "success" sfx, `false` for the "error" sfx
    */
   handler: () => boolean;
+  readonly onTapEdit?: () => TextStyle;
   /** Optional handler for when the cursor is moved to that option. */
   readonly onHover?: () => void;
   /** Whether to keep the menu open after this option was selected. */

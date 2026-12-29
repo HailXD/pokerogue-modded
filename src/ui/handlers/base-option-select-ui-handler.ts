@@ -211,10 +211,22 @@ export abstract class BaseOptionSelectUiHandler<T extends OptionSelectItem> exte
           const rowHeight = 114 * this.scale - 3;
           const row = Math.floor((localY - 42 * this.scale) / rowHeight);
           if (row >= 0 && row < this.maxOptions) {
-            const targetOpt = this.options.at(this.scrollCursor + row);
+            const index = this.scrollCursor + row;
+            const targetOpt = this.options.at(index);
             if (targetOpt?.selectable) {
               this.setCursor(row);
-              this.processInput(Button.ACTION);
+              if (targetOpt.onTapEdit && !this.blockInput) {
+                const color = targetOpt.onTapEdit();
+                const updated = { ...targetOpt, color, initialized: false, displayLabel: targetOpt.label };
+                this.options[index] = updated;
+                this.getOptionsMaxWidth([updated]);
+                this.displayCurrentOptions(true);
+                if (!targetOpt.noSoundEffects) {
+                  this.getUi().playSelect();
+                }
+              } else {
+                this.processInput(Button.ACTION);
+              }
             }
           }
         },
@@ -425,11 +437,6 @@ export abstract class BaseOptionSelectUiHandler<T extends OptionSelectItem> exte
       if (option?.handler()) {
         if (!option.keepOpen) {
           this.clear();
-        } else {
-          option.initialized = false;
-          option.displayLabel = option.label;
-          this.getOptionsMaxWidth([option]);
-          this.displayCurrentOptions(true);
         }
         playSound = !option.noSoundEffects && !!option.selectable;
       } else {

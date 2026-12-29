@@ -4,7 +4,6 @@ import { speciesDataRegistry } from "#app/global-species-data-registry";
 import { activeOverrides } from "#app/overrides";
 import { handleTutorial, Tutorial } from "#app/tutorial";
 import type { IEggOptions } from "#data/egg";
-import { EGG_PITY_RARE_THRESHOLD, EGG_PITY_EPIC_THRESHOLD, EGG_PITY_LEGENDARY_THRESHOLD } from "#balance/rates";
 import { Egg, getLegendaryGachaSpeciesForTimestamp, getValidLegendaryGachaSpecies } from "#data/egg";
 import { Button } from "#enums/buttons";
 import { EggTier } from "#enums/egg-type";
@@ -22,15 +21,8 @@ import { fixedInt, randSeedShuffle } from "#utils/common";
 import { getEnumValues } from "#utils/enums";
 import i18next from "i18next";
 
-const PITY_LIMITS = [
-  [EggTier.RARE, EGG_PITY_RARE_THRESHOLD],
-  [EggTier.EPIC, EGG_PITY_EPIC_THRESHOLD],
-  [EggTier.LEGENDARY, EGG_PITY_LEGENDARY_THRESHOLD],
-] as const;
-
 export class EggGachaUiHandler extends MessageUiHandler {
   private featuredSpecies: SpeciesId | undefined;
-  private readonly pityLabels: Phaser.GameObjects.Text[] = [];
   private eggGachaContainer: Phaser.GameObjects.Container;
   private eggGachaMessageBox: Phaser.GameObjects.NineSlice;
   private eggGachaOptionsContainer: Phaser.GameObjects.Container;
@@ -385,40 +377,6 @@ export class EggGachaUiHandler extends MessageUiHandler {
       this.eggGachaContainer.add(container);
     }
 
-    const pityWidth = (globalScene.scaledCanvas.width - this.voucherCountLabels.length * 56) / PITY_LIMITS.length;
-    PITY_LIMITS.forEach(([tier, threshold], index) => {
-      const x = index * pityWidth;
-      const bg = addWindow(x, 0, pityWidth, 22);
-      const label = addTextObject(x + pityWidth / 2, 11, "", TextStyle.WINDOW)
-        .setOrigin(0.5)
-        .setFontSize("64px")
-        .setTint(getEggTierTextTint(tier));
-      this.pityLabels.push(label);
-      this.eggGachaContainer.add([bg, label]);
-      bindModTap(bg, pos => {
-        if (this.transitioning || this.eggGachaSummaryContainer.visible) {
-          return;
-        }
-        inlineMod.openNumber({
-          pos,
-          title: EggTier[tier],
-          value: globalScene.gameData.eggPity[tier],
-          max: threshold - 1,
-          steps: [
-            { label: "0", setValue: 0 },
-            { label: "-1", delta: -1 },
-            { label: "+1", delta: 1 },
-            { label: "MAX", setValue: threshold - 1 },
-          ],
-          onChange: value => {
-            globalScene.gameData.eggPity[tier] = value;
-            this.updatePity();
-            saveModSystemData();
-          },
-        });
-      });
-    });
-
     this.eggGachaOverlay = globalScene.add
       .rectangle(0, 0, bg.displayWidth, bg.displayHeight, 0x000000)
       .setOrigin(0)
@@ -627,7 +585,6 @@ export class EggGachaUiHandler extends MessageUiHandler {
 
     // Set the eggs
     const eggs = this.pullEggs(pullCount);
-    this.updatePity();
 
     this.eggGachaOptionsContainer.setVisible(false);
     this.setTransitioning(true);
@@ -780,14 +737,7 @@ export class EggGachaUiHandler extends MessageUiHandler {
     this.updateVoucherCounts();
   }
 
-  private updatePity(): void {
-    PITY_LIMITS.forEach(([tier, threshold], index) => {
-      this.pityLabels[index].setText(`${globalScene.gameData.eggPity[tier]}/${threshold}`);
-    });
-  }
-
   updateVoucherCounts(): void {
-    this.updatePity();
     this.voucherCountLabels.forEach((label, type) => {
       label.setText(globalScene.gameData.voucherCounts[type].toString());
     });

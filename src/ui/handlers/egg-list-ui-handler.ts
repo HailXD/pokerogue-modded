@@ -4,9 +4,8 @@ import { Egg } from "#data/egg";
 import { Button } from "#enums/buttons";
 import { EggTier } from "#enums/egg-type";
 import { PokemonIconAnimMode } from "#enums/pokemon-icon-anim-mode";
-import { SpeciesId } from "#enums/species-id";
+import type { SpeciesId } from "#enums/species-id";
 import { TextStyle } from "#enums/text-style";
-import { VariantTier } from "#enums/variant-tier";
 import { bindModTap, bindTextTap, inlineMod, saveModSystemData } from "#ui/inline-mod";
 import { MessageUiHandler } from "#ui/message-ui-handler";
 import { PokemonIconAnimHelper } from "#ui/pokemon-icon-anim-helper";
@@ -24,9 +23,6 @@ export class EggListUiHandler extends MessageUiHandler {
   private eggListIconContainer: Phaser.GameObjects.Container;
   private eggIcons: Phaser.GameObjects.Sprite[];
   private eggSprite: Phaser.GameObjects.Sprite;
-  private shinyText: Phaser.GameObjects.Text;
-  private abilityText: Phaser.GameObjects.Text;
-  private moveText: Phaser.GameObjects.Text;
   private eggNameText: Phaser.GameObjects.Text;
   private eggDateText: Phaser.GameObjects.Text;
   private eggHatchWavesText: Phaser.GameObjects.Text;
@@ -93,39 +89,26 @@ export class EggListUiHandler extends MessageUiHandler {
       });
     });
 
-    this.shinyText = addTextObject(6, 6, "", TextStyle.SUMMARY_GOLD);
-    this.abilityText = addTextObject(101, 6, "", TextStyle.SUMMARY_BLUE).setOrigin(1, 0);
-    this.moveText = addTextObject(6, 50, "", TextStyle.SUMMARY_GREEN);
-    const hatchText = addTextObject(101, 50, ">1", TextStyle.SUMMARY_PINK).setOrigin(1, 0);
-
-    const editEgg = (field: "species" | "tier" | "shiny" | "move" | "ability" | "hatch", pos: { x: number; y: number }) => {
+    const editEgg = (field: "species" | "tier", pos: { x: number; y: number }) => {
       const idx = this.cursor + this.scrollGridHandler.getItemOffset();
       const curEgg = globalScene.gameData.eggs[idx];
       if (!curEgg) {
         return;
       }
-      const rebuildEgg = (overrides: {
-        hatchWaves?: number;
-        tier?: EggTier;
-        species?: SpeciesId;
-        isShiny?: boolean;
-        variantTier?: VariantTier;
-        eggMoveIndex?: number;
-        overrideHiddenAbility?: boolean;
-      }) => {
+      const rebuildEgg = (overrides: { tier: EggTier; species?: SpeciesId }) => {
         const current = globalScene.gameData.eggs[idx];
         const nextEgg = new Egg({
           id: current.id,
           timestamp: current.timestamp,
           featuredSpecies: current.featuredSpecies,
           sourceType: current.sourceType,
-          hatchWaves: overrides.hatchWaves ?? current.hatchWaves,
-          tier: overrides.tier ?? current.tier,
+          hatchWaves: current.hatchWaves,
+          tier: overrides.tier,
           species: overrides.species ?? current.species,
-          isShiny: overrides.isShiny ?? current.isShiny,
-          variantTier: overrides.variantTier ?? current.variantTier,
-          eggMoveIndex: overrides.eggMoveIndex ?? current.eggMoveIndex,
-          overrideHiddenAbility: overrides.overrideHiddenAbility ?? current.overrideHiddenAbility,
+          isShiny: current.isShiny,
+          variantTier: current.variantTier,
+          eggMoveIndex: current.eggMoveIndex,
+          overrideHiddenAbility: current.overrideHiddenAbility,
         });
         globalScene.gameData.eggs[idx] = nextEgg;
         saveModSystemData();
@@ -136,24 +119,6 @@ export class EggListUiHandler extends MessageUiHandler {
       switch (field) {
         case "tier":
           rebuildEgg({ tier: ((curEgg.tier + 1) % 4) as EggTier });
-          break;
-        case "shiny": {
-          const hasVariants = speciesDataRegistry.getSpecies(curEgg.species).hasVariants();
-          const upgrade = curEgg.isShiny && hasVariants && curEgg.variantTier < VariantTier.EPIC;
-          rebuildEgg({
-            isShiny: !curEgg.isShiny || upgrade,
-            variantTier: upgrade ? (curEgg.variantTier + 1) as VariantTier : VariantTier.STANDARD,
-          });
-          break;
-        }
-        case "move":
-          rebuildEgg({ eggMoveIndex: (curEgg.eggMoveIndex + 1) % 4 });
-          break;
-        case "ability":
-          rebuildEgg({ overrideHiddenAbility: !curEgg.overrideHiddenAbility });
-          break;
-        case "hatch":
-          rebuildEgg({ hatchWaves: 1 });
           break;
         case "species":
           inlineMod.openMenu({
@@ -174,10 +139,6 @@ export class EggListUiHandler extends MessageUiHandler {
     };
     bindModTap(this.eggSprite, pos => editEgg("species", pos));
     bindTextTap(this.eggNameText, pos => editEgg("tier", pos));
-    bindTextTap(this.shinyText, pos => editEgg("shiny", pos));
-    bindTextTap(this.abilityText, pos => editEgg("ability", pos));
-    bindTextTap(this.moveText, pos => editEgg("move", pos));
-    bindTextTap(hatchText, pos => editEgg("hatch", pos));
 
     const scrollBar = new ScrollBar(310, 5, 4, 170, this.ROWS);
 
@@ -210,10 +171,6 @@ export class EggListUiHandler extends MessageUiHandler {
       this.eggListIconContainer,
       this.cursorObj,
       this.eggSprite,
-      this.shinyText,
-      this.abilityText,
-      this.moveText,
-      hatchText,
       scrollBar,
     ]);
   }
@@ -283,10 +240,6 @@ export class EggListUiHandler extends MessageUiHandler {
    */
   private setEggDetails(index: number): void {
     const egg = globalScene.gameData.eggs[index];
-    this.shinyText.setText(egg.isShiny ? "*".repeat(egg.variantTier + 1) : "*");
-    this.shinyText.setAlpha(egg.isShiny ? 1 : 0.45);
-    this.abilityText.setText("HA").setAlpha(egg.overrideHiddenAbility ? 1 : 0.55);
-    this.moveText.setText(`M${egg.eggMoveIndex + 1}`);
     this.eggSprite.setFrame(`egg_${egg.getKey()}`);
     this.eggNameText.setText(`${i18next.t("egg:egg")} (${egg.getEggDescriptor()})`);
     this.eggDateText.setText(

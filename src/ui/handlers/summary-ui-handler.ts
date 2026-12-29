@@ -1562,13 +1562,6 @@ export class SummaryUiHandler extends UiHandler {
             });
           };
           bindModTap(this.statsContainerItemTitle, addItem);
-          const slot = itemModifiers.length;
-          if (slot < 51) {
-            const plus = addTextObject((slot % 17) * 12 + 8, Math.floor(slot / 17) * 14 + 16, "+", TextStyle.SUMMARY_BLUE);
-            plus.setOrigin(0.5);
-            bindTextTap(plus, addItem);
-            itemIconsContainer.add(plus);
-          }
         }
 
         const pkmLvl = this.pokemon?.level!; // TODO: is this bang correct?
