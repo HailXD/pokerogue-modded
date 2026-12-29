@@ -23,13 +23,14 @@ import { StatusEffect } from "#enums/status-effect";
 import { TextStyle } from "#enums/text-style";
 import { UiMode } from "#enums/ui-mode";
 import type { EnemyPokemon, Pokemon } from "#field/pokemon";
+import type { ModifierType } from "#modifiers/modifier-type";
 import { PokemonMove } from "#moves/pokemon-move";
 import type { Variant } from "#sprites/variant";
 import { achvs } from "#system/achv";
 import type { StarterSpeciesId } from "#types/starter-species-id";
 import type { EnemyBattleInfo } from "#ui/enemy-battle-info";
 import type { ModifierSelectUiHandler } from "#ui/modifier-select-ui-handler";
-import { addTextInputObject, addTextObject, getTextColor } from "#ui/text";
+import { addTextInputObject, addTextObject, getModifierTierTextTint, getTextColor } from "#ui/text";
 import { addWindow, WindowVariant } from "#ui/ui-theme";
 import { getBiomeName, getShinyDescriptor } from "#utils/common";
 import { getEnumValues } from "#utils/enums";
@@ -46,6 +47,9 @@ const CONTROL_WIDTH = 19;
 const NUMBER_WIDTH = 66;
 const NAME_WIDTH = 110;
 const FIELD_GAP = 2;
+const ITEM_SEARCH_WIDTH = 156;
+const ITEM_ROW_HEIGHT = 15;
+const ITEM_ROWS = 5;
 const MAX_IV = 31;
 const MAX_LEVEL = 100000;
 const CLASSIC_LAST_WAVE = 200;
@@ -200,6 +204,7 @@ class InlineModManager {
   private activeInput: InputText | null = null;
   private commitFn: ((value: string) => void) | null = null;
   private step: ((delta: number) => void) | null = null;
+  private scroll: ((delta: number) => void) | null = null;
   private openState = false;
   private domBound = false;
 
@@ -229,7 +234,7 @@ class InlineModManager {
       window.addEventListener("wheel", e => {
         if (this.isOpen() && this.step && e.deltaY) {
           e.preventDefault();
-          this.step((e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 10 : 1));
+          (this.scroll ?? this.step)((e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 10 : 1));
         }
       }, { passive: false });
     }
@@ -266,6 +271,7 @@ class InlineModManager {
     this.openState = false;
     this.commitFn = null;
     this.step = null;
+    this.scroll = null;
     this.activeInput?.setBlur();
     this.activeInput = null;
     this.panel?.removeAll(true);
@@ -440,6 +446,138 @@ class InlineModManager {
         config.onChange(value);
       }
     };
+  }
+
+  public openItemSearch(
+    pos: InlinePoint,
+    current: ModifierType,
+    options: ModifierType[],
+    select: (type: ModifierType) => void,
+  ): void {
+    const width = ITEM_SEARCH_WIDTH;
+    const inputWidth = width - CONTROL_WIDTH * 2;
+    const height = ITEM_ROWS * ITEM_ROW_HEIGHT;
+    this.begin(pos, width, inputWidth / 2);
+    const panel = this.panel!;
+    const screenHeight = globalScene.scaledCanvas.height;
+    const above = pos.y > screenHeight / 2;
+    const listHeight = height + FIELD_GAP * 2;
+    const top = above ? -listHeight : FIELD_HEIGHT;
+    panel.y = Phaser.Math.Clamp(
+      panel.y,
+      SCREEN_PADDING + (above ? listHeight : 0),
+      screenHeight - SCREEN_PADDING - FIELD_HEIGHT - (above ? 0 : listHeight),
+    );
+    const input = this.field(0, inputWidth, current.name, "", 64);
+    (input.node as HTMLInputElement).placeholder = current.name;
+    const y = top + FIELD_GAP;
+    panel.add(addWindow(0, top, width, listHeight, false, false, 0, 0, WindowVariant.XTHIN));
+    const rows = Array.from({ length: ITEM_ROWS }, (_, row) => {
+      const center = y + (row + 0.5) * ITEM_ROW_HEIGHT;
+      const icon = globalScene.add.image(18, center, "items", current.iconImage);
+      const name = addTextObject(27, center, "", TextStyle.WINDOW, { fontSize: "72px" }).setOrigin(0, 0.5);
+      panel.add([icon, name]);
+      return { icon, name };
+    });
+    const cursor = globalScene.add.image(6, 0, "cursor");
+    const thumb = globalScene.add.rectangle(width - 5, y, 2, height, 0xffffff, 0.7).setOrigin(0);
+    const hit = globalScene.add.rectangle(0, y, width, height, 0xffffff, 0.001).setOrigin(0).setInteractive();
+    panel.add([cursor, thumb, hit]);
+
+    const choices = options
+      .map(type => {
+        const name = type.name;
+        return { type, name, key: name.toLowerCase() };
+      })
+      .sort((a, b) => b.type.tier - a.type.tier || a.name.localeCompare(b.name));
+    let matches = choices;
+    let first = 0;
+    let index = -1;
+    const render = () => {
+      rows.forEach(({ icon, name }, row) => {
+        const match = matches[first + row];
+        icon.setVisible(!!match);
+        name.setText(match?.name ?? (row === 0 ? "—" : "")).clearTint().setScale(1 / 6);
+        if (match) {
+          icon.setFrame(match.type.iconImage).setDisplaySize(13, 13);
+          if (match.type.tier) {
+            name.setTint(getModifierTierTextTint(match.type.tier));
+          }
+          if (name.displayWidth > width - 36) {
+            name.displayWidth = width - 36;
+          }
+        }
+      });
+      cursor.setVisible(index >= 0).setY(y + (index - first + 0.5) * ITEM_ROW_HEIGHT);
+      thumb.setVisible(matches.length > ITEM_ROWS);
+      if (thumb.visible) {
+        thumb.displayHeight = Math.max(4, height * ITEM_ROWS / matches.length);
+        thumb.y = y + (height - thumb.displayHeight) * first / (matches.length - ITEM_ROWS);
+      }
+    };
+    input.on("textchange", () => {
+      const query = input.text.trim().toLowerCase();
+      matches = choices.filter(item => item.key.includes(query));
+      first = 0;
+      index = query && matches.length ? 0 : -1;
+      render();
+    });
+    this.step = delta => {
+      if (matches.length) {
+        index = Phaser.Math.Clamp(index - delta, 0, matches.length - 1);
+        first = Phaser.Math.Clamp(first, index - ITEM_ROWS + 1, index);
+        render();
+      }
+    };
+    this.scroll = delta => {
+      const next = Phaser.Math.Clamp(first - delta, 0, Math.max(0, matches.length - ITEM_ROWS));
+      if (next !== first) {
+        index = next + Math.max(0, index - first);
+        first = next;
+        render();
+      }
+    };
+    let downY: number | undefined;
+    let dragged = false;
+    hit.on(
+      "pointerdown",
+      (_pointer: Phaser.Input.Pointer, _x: number, localY: number, event: Phaser.Types.Input.EventData) => {
+        event.stopPropagation();
+        downY = localY;
+        dragged = false;
+      },
+    );
+    hit.on("pointermove", (pointer: Phaser.Input.Pointer, _x: number, localY: number) => {
+      if (downY === undefined || !pointer.isDown) {
+        return;
+      }
+      const delta = Math.trunc((localY - downY) / ITEM_ROW_HEIGHT);
+      if (delta) {
+        dragged = true;
+        downY += delta * ITEM_ROW_HEIGHT;
+        this.scroll?.(delta);
+      }
+    });
+    hit.on("pointerout", () => {
+      downY = undefined;
+    });
+    hit.on("pointerup", (_pointer: Phaser.Input.Pointer, _x: number, localY: number) => {
+      if (downY !== undefined && !dragged) {
+        const tapped = first + Math.floor(localY / ITEM_ROW_HEIGHT);
+        if (matches[tapped]) {
+          index = tapped;
+          globalScene.ui.playSelect();
+          this.close(true);
+        }
+      }
+      downY = undefined;
+    });
+    this.commitFn = () => {
+      if (matches[index]) {
+        select(matches[index].type);
+      }
+    };
+    render();
   }
 
   public openMenu(config: InlineMenuConfig): void {
@@ -908,6 +1046,9 @@ export function openMoneyEditor(pos: InlinePoint, onUpdated?: () => void): void 
       globalScene.money = val;
       globalScene.updateMoneyText();
       globalScene.animateMoneyChanged(increased);
+      if (globalScene.ui.mode === UiMode.MODIFIER_SELECT) {
+        globalScene.ui.getHandler<ModifierSelectUiHandler>().updateCostText();
+      }
       onUpdated?.();
     },
   });

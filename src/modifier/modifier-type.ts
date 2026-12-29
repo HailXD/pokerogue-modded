@@ -28,7 +28,7 @@ import { PokemonType } from "#enums/pokemon-type";
 import { SpeciesFormKey } from "#enums/species-form-key";
 import { SpeciesId } from "#enums/species-id";
 import type { PermanentStat, TempBattleStat } from "#enums/stat";
-import { getStatKey, Stat, TEMP_BATTLE_STATS } from "#enums/stat";
+import { getStatKey, PERMANENT_STATS, Stat, TEMP_BATTLE_STATS } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
 import { VoucherType } from "#enums/voucher-type";
 import type { EnemyPokemon, PlayerPokemon, Pokemon } from "#field/pokemon";
@@ -2846,20 +2846,68 @@ function getNewModifierTypeOption(
   return new ModifierTypeOption(modifierType as ModifierType, upgradeCount!); // TODO: is this bang correct?
 }
 
-export function getEditableRewards(): ModifierType[] {
+export function getEditableRewards(includeTms = true): ModifierType[] {
+  const party = globalScene.getPlayerParty();
+  const tms = includeTms
+    ? [...new Set(party.flatMap(p => p.getCompatibleTms(true, true, true)))].filter(id => !allMoves[id].isUnimplemented)
+    : [];
+  const evolutions = getEnumValues(EvolutionItem).filter(id => id !== EvolutionItem.NONE);
+  const formUsers = party.filter(p => speciesDataRegistry.hasFormChanges(p.species.speciesId));
+  const forms = getEnumValues(FormChangeItem).filter(
+    id => id !== FormChangeItem.NONE && formUsers.some(p => p.isFormChangeItemCompatible(id)),
+  );
+  const speciesItems = Object.entries(SpeciesStatBoosterModifierTypeGenerator.items);
+  const variants: Record<string, readonly (number | string)[]> = {
+    BERRY: getEnumValues(BerryType),
+    MINT: getEnumValues(Nature),
+    TEMP_STAT_STAGE_BOOSTER: TEMP_BATTLE_STATS,
+    BASE_STAT_BOOSTER: PERMANENT_STATS,
+    ATTACK_TYPE_BOOSTER: getEnumValues(AttackTypeBoosterItem),
+    TERA_SHARD: getEnumValues(PokemonType).filter(id => id !== PokemonType.UNKNOWN),
+    SPECIES_STAT_BOOSTER: speciesItems.filter(([, item]) => !item.rare).map(([key]) => key),
+    RARE_SPECIES_STAT_BOOSTER: speciesItems.filter(([, item]) => item.rare).map(([key]) => key),
+    EVOLUTION_ITEM: evolutions.filter(id => id < EvolutionItem.BLACK_AUGURITE),
+    RARE_EVOLUTION_ITEM: evolutions.filter(id => id >= EvolutionItem.BLACK_AUGURITE),
+    FORM_CHANGE_ITEM: forms.filter(id => id >= FormChangeItem.SHARP_METEORITE),
+    RARE_FORM_CHANGE_ITEM: forms.filter(id => id < FormChangeItem.SHARP_METEORITE),
+    TM_COMMON: tms.filter(id => tmPoolTiers[id] === ModifierTier.COMMON),
+    TM_GREAT: tms.filter(id => tmPoolTiers[id] === ModifierTier.GREAT),
+    TM_ULTRA: tms.filter(id => tmPoolTiers[id] === ModifierTier.ULTRA),
+  };
+
   const choices = new Map<string, ModifierType>();
   for (const tier of Object.values(getModifierPoolForType(ModifierPoolType.PLAYER))) {
     for (const { modifierType } of tier) {
-      if (modifierType instanceof ModifierTypeGenerator || !modifierType.id || choices.has(modifierType.id)) {
+      const { id } = modifierType;
+      if (!id) {
         continue;
       }
-      const factory = getModifierTypeFuncById(modifierType.id);
-      const type = getModifierType(factory);
-      type.setTier(modifierType.tier);
-      choices.set(type.id, type);
+      if (modifierType instanceof ModifierTypeGenerator) {
+        for (const value of variants[id] ?? []) {
+          const type = modifierType.generateType(party, [value]);
+          if (type) {
+            choices.set(`${id}:${value}`, type);
+          }
+        }
+      } else {
+        if (
+          id === "DNA_SPLICERS"
+          && modifierType.tier === ModifierTier.GREAT
+          && !globalScene.gameMode.isSplicedOnly
+          && !(globalScene.gameMode.isClassic && timedEventManager.areFusionsBoosted())
+        ) {
+          continue;
+        }
+        if (choices.has(id)) {
+          continue;
+        }
+        const type = getModifierType(getModifierTypeFuncById(id));
+        type.setTier(modifierType.tier);
+        choices.set(id, type);
+      }
     }
   }
-  return Array.from(choices.values()).sort((a, b) => a.name.localeCompare(b.name));
+  return [...choices.values()];
 }
 
 export function getDefaultModifierTypeForTier(tier: ModifierTier): ModifierType {

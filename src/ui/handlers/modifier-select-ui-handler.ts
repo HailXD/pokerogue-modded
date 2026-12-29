@@ -253,7 +253,7 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
       globalScene.add.existing(option);
       this.modifierContainer.add(option);
       this.options.push(option);
-      option.bindRewardEdit(() => this.awaitingActionInput && this.player, () => {
+      option.bindItemEdit(() => this.canEditBattle, sliceWidth, () => {
         this.setRowCursor(1);
         this.setCursor(m);
         if (globalScene.lockModifierTiers) {
@@ -292,6 +292,10 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
         this.shopOptionsRows.push([]);
       }
       this.shopOptionsRows[row].push(option);
+      option.bindItemEdit(() => this.canEditBattle, sliceWidth, () => {
+        this.setRowCursor(this.shopOptionsRows.length + 1 - row);
+        this.setCursor(col);
+      });
     }
 
     const maxUpgradeCount = typeOptions.map(to => to.upgradeCount).reduce((max, current) => Math.max(current, max), 0);
@@ -626,7 +630,7 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
         const messageHandler = ui.getMessageHandler();
         ui.showText(type.getDescription());
 
-        const cost = options[this.cursor].modifierTypeOption.cost;
+        const cost = activeOverrides.WAIVE_ROLL_FEE_OVERRIDE ? 0 : options[this.cursor].modifierTypeOption.cost;
         if (cost > 0) {
           const formattedMoney = formatMoney(settings.display.moneyFormat, cost);
           const costStyleName = cost <= globalScene.money ? "MONEY" : "PARTY_RED";
@@ -729,6 +733,9 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
     }
 
     this.updateRerollCostText();
+    if (this.rowCursor > 1 && this.cursorObj) {
+      this.setCursor(this.cursor);
+    }
   }
 
   updateRerollCostText(): void {
@@ -892,24 +899,6 @@ class ModifierOption extends Phaser.GameObjects.Container {
 
       this.itemCostText.setOrigin(0.5, 0);
       this.itemCostText.setAlpha(0);
-      bindTextTap(this.itemCostText, pos => {
-        inlineMod.openNumber({
-          pos,
-          title: this.modifierTypeOption.type?.name ?? "Price",
-          value: this.modifierTypeOption.cost,
-          min: 0,
-          max: Number.MAX_SAFE_INTEGER,
-          steps: [
-            { label: "FREE", setValue: 0 },
-            { label: "-50%", delta: -Math.max(1, Math.round(this.modifierTypeOption.cost * 0.5)) },
-            { label: "+1K", delta: 1000 },
-          ],
-          onChange: val => {
-            this.modifierTypeOption.cost = val;
-            this.updateCostText();
-          },
-        });
-      });
       this.add(this.itemCostText);
 
       this.updateCostText();
@@ -1113,34 +1102,55 @@ class ModifierOption extends Phaser.GameObjects.Container {
     await Promise.allSettled(animPromises);
   }
 
-  bindRewardEdit(enabled: () => boolean, refresh: () => void): void {
+  bindItemEdit(enabled: () => boolean, slotWidth: number, refresh: () => void): void {
+    const option = this.modifierTypeOption;
     const edit = (pos: { x: number; y: number }) => {
-      if (!enabled() || !this.modifierTypeOption.type) {
+      if (!enabled() || !option.type) {
         return;
       }
-      const option = this.modifierTypeOption;
-      inlineMod.openMenu({
-        pos,
-        title: option.type.name,
-        searchable: true,
-        items: getEditableRewards().map(type => ({
-          label: type.name,
-          rightText: type.id === option.type.id ? "*" : "",
-          onSelect: () => {
-            option.type = type;
-            option.upgradeCount = 0;
-            this.item.setFrame(type.iconImage);
-            this.itemText.setText(type.name).clearTint();
-            if (type.tier) {
-              this.itemText.setTint(getModifierTierTextTint(type.tier));
-            }
-            refresh();
-          },
-        })),
+      inlineMod.openItemSearch(pos, option.type, getEditableRewards(!this.itemCostText), type => {
+        if (!enabled()) {
+          return;
+        }
+        option.type = type;
+        option.upgradeCount = 0;
+        this.item.setFrame(type.iconImage);
+        this.itemText.setText(type.name).clearTint().setScale(1 / 6);
+        if (type.tier) {
+          this.itemText.setTint(getModifierTierTextTint(type.tier));
+        }
+        if (this.itemText.displayWidth * this.scaleX > slotWidth - 2) {
+          this.itemText.displayWidth = (slotWidth - 2) / this.scaleX;
+        }
+        refresh();
       });
     };
     bindModTap(this.item, edit);
     bindTextTap(this.itemText, edit);
+    if (this.itemCostText) {
+      bindTextTap(this.itemCostText, pos => {
+        if (!enabled()) {
+          return;
+        }
+        inlineMod.openNumber({
+          pos,
+          title: option.type?.name ?? "Price",
+          value: option.cost,
+          min: 0,
+          max: Number.MAX_SAFE_INTEGER,
+          steps: [
+            { label: "FREE", setValue: 0 },
+            { label: "-50%", delta: -Math.max(1, Math.round(option.cost * 0.5)) },
+            { label: "+1K", delta: 1000 },
+          ],
+          onChange: val => {
+            option.cost = val;
+            this.updateCostText();
+            refresh();
+          },
+        });
+      });
+    }
   }
 
   getPbAtlasKey(tierOffset = 0) {
