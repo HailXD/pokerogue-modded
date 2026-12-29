@@ -19,6 +19,7 @@ import { TextStyle } from "#enums/text-style";
 import { UiMode } from "#enums/ui-mode";
 import type { PlayerPokemon } from "#field/pokemon";
 import { modifierSortFunc, PokemonHeldItemModifier } from "#modifiers/modifier";
+import { getEditableRewards, PokemonHeldItemModifierType } from "#modifiers/modifier-type";
 import type { Move } from "#moves/move";
 import type { PokemonMove } from "#moves/pokemon-move";
 import type { Variant } from "#sprites/variant";
@@ -40,7 +41,9 @@ import {
   openPokemonLevelEditor,
   openPokemonNaturePicker,
   openPokemonPokeballPicker,
-  openPokemonQuickMod,
+  openPokemonNameEditor,
+  openPokemonSpeciesPicker,
+  openPokemonExpEditor,
   openPokemonTeraMenu,
   openSpeciesCandyEditor,
   saveModSystemData,
@@ -364,31 +367,14 @@ export class SummaryUiHandler extends UiHandler {
     });
     bindModTap(this.pokemonSprite, pos => {
       if (this.pokemon) {
-        openPokemonQuickMod(this.pokemon, pos, refresh);
+        openPokemonSpeciesPicker(this.pokemon, pos, refresh);
       }
     });
     bindTextTap(this.nameText, pos => {
       if (!this.pokemon) {
         return;
       }
-      const pkmn = this.pokemon;
-      inlineMod.openText({
-        pos,
-        title: "Name",
-        value: pkmn.getNameToRender({ useIllusion: false }),
-        maxLength: 18,
-        onReset: () => {
-          pkmn.nickname = undefined;
-          pkmn.updateInfo(true);
-          refresh();
-          return pkmn.getNameToRender({ useIllusion: false });
-        },
-        onChange: val => {
-          pkmn.nickname = val ? btoa(unescape(encodeURIComponent(val))) : undefined;
-          pkmn.updateInfo(true);
-          refresh();
-        },
-      });
+      openPokemonNameEditor(this.pokemon, pos, refresh);
     });
     bindModTap(
       this.shinyIcon,
@@ -1555,6 +1541,36 @@ export class SummaryUiHandler extends UiHandler {
           );
         });
 
+        if (this.playerParty && this.pokemon) {
+          const holder = this.pokemon;
+          const addItem = (pos: { x: number; y: number }) => {
+            const choices = getEditableRewards().filter(type => type instanceof PokemonHeldItemModifierType);
+            inlineMod.openMenu({
+              pos,
+              searchable: true,
+              items: choices.map(type => ({
+                label: type.name,
+                onSelect: () => {
+                  const item = type.newModifier(holder);
+                  if (type.selectFilter?.(holder) || !globalScene.addModifier(item, false, true, false, true)) {
+                    globalScene.ui.playError();
+                    return;
+                  }
+                  this.refreshSummaryDisplay();
+                },
+              })),
+            });
+          };
+          bindModTap(this.statsContainerItemTitle, addItem);
+          const slot = itemModifiers.length;
+          if (slot < 51) {
+            const plus = addTextObject((slot % 17) * 12 + 8, Math.floor(slot / 17) * 14 + 16, "+", TextStyle.SUMMARY_BLUE);
+            plus.setOrigin(0.5);
+            bindTextTap(plus, addItem);
+            itemIconsContainer.add(plus);
+          }
+        }
+
         const pkmLvl = this.pokemon?.level!; // TODO: is this bang correct?
         const pkmLvlExp = this.pokemon?.levelExp!; // TODO: is this bang correct?
         const pkmExp = this.pokemon?.exp!; // TODO: is this bang correct?
@@ -1572,11 +1588,13 @@ export class SummaryUiHandler extends UiHandler {
 
         const expText = addTextObject(213, 120, pkmExp.toString(), TextStyle.WINDOW_ALT);
         expText.setOrigin(1, 0);
-        bindTextTap(expText, pos => {
+        const editExp = (pos: { x: number; y: number }) => {
           if (this.pokemon) {
-            openPokemonLevelEditor(this.pokemon, pos, () => this.refreshSummaryDisplay());
+            openPokemonExpEditor(this.pokemon, pos, () => this.refreshSummaryDisplay());
           }
-        });
+        };
+        bindTextTap(expText, editExp);
+        bindTextTap(expLabel, editExp);
         this.statsContainer.add(expText);
 
         const nextLvExp =
@@ -1589,6 +1607,7 @@ export class SummaryUiHandler extends UiHandler {
         expOverlay //
           .setOrigin(0, 0)
           .setCrop(0, 0, Math.floor(expRatio * 64), expOverlay.height);
+        bindModTap(expOverlay, editExp, new Phaser.Geom.Rectangle(0, -2, 64, 8));
         this.statsContainer.add(expOverlay);
 
         this.abilityPrompt = globalScene.add.image(

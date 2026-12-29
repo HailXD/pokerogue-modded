@@ -18,7 +18,6 @@ import {
   FormChangeItemModifierType,
   FusePokemonModifierType,
   getPlayerModifierTypeOptions,
-  getPlayerShopModifierTypeOptionsForWave,
   PokemonModifierType,
   PokemonMoveModifierType,
   PokemonPpRestoreModifierType,
@@ -30,7 +29,6 @@ import {
 import { BattlePhase } from "#phases/battle-phase";
 import type { ConfirmModeConfig } from "#types/ui-types";
 import type { ModifierSelectUiHandler } from "#ui/modifier-select-ui-handler";
-import { SHOP_OPTIONS_ROW_LIMIT } from "#ui/modifier-select-ui-handler";
 import { PartyOption, PartyUiHandler } from "#ui/party-ui-handler";
 import { NumberHolder } from "#utils/common";
 import i18next from "i18next";
@@ -148,19 +146,13 @@ export class SelectModifierPhase extends BattlePhase {
     cursor: number,
     modifierSelectCallback: ModifierSelectCallback,
   ): boolean {
-    const shopOptions = getPlayerShopModifierTypeOptionsForWave(
-      globalScene.currentBattle.waveIndex,
-      globalScene.getWaveMoneyAmount(1),
-    );
-    const shopOption =
-      shopOptions[
-        rowCursor > 2 || shopOptions.length <= SHOP_OPTIONS_ROW_LIMIT ? cursor : cursor + SHOP_OPTIONS_ROW_LIMIT
-      ];
-    const modifierType = shopOption.type;
-    // Apply Black Sludge to healing item cost
-    const healingItemCost = new NumberHolder(shopOption.cost);
-    globalScene.applyModifier(HealShopCostModifier, true, healingItemCost);
-    const cost = healingItemCost.value;
+    const handler = globalScene.ui.getHandler() as ModifierSelectUiHandler;
+    const shopOption = handler.shopOptionsRows.at(1 - rowCursor)?.[cursor]?.modifierTypeOption;
+    if (!shopOption) {
+      globalScene.ui.playError();
+      return false;
+    }
+    const { type: modifierType, cost } = shopOption;
 
     if (globalScene.money < cost && !activeOverrides.WAIVE_ROLL_FEE_OVERRIDE) {
       globalScene.ui.playError();
@@ -190,7 +182,7 @@ export class SelectModifierPhase extends BattlePhase {
 
   // Reroll rewards
   private rerollModifiers() {
-    const rerollCost = this.getRerollCost(globalScene.lockModifierTiers);
+    const rerollCost = (globalScene.ui.getHandler() as ModifierSelectUiHandler).rerollCost;
     if (rerollCost < 0 || globalScene.money < rerollCost) {
       globalScene.ui.playError();
       return false;

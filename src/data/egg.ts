@@ -61,9 +61,10 @@ export interface IEggOptions {
   scene?: BattleScene;
   /**
    * Sets the tier of the egg. Only species of this tier can be hatched from this egg.
-   * Tier will be overriden if species `eggOption` is set.
+   * When omitted, a supplied species determines the tier.
    */
   tier?: EggTier;
+  featuredSpecies?: SpeciesId | undefined;
   /** Sets how many waves it will take till this egg hatches. */
   hatchWaves?: number;
   /** Sets the exact species that will hatch from this egg. */
@@ -100,6 +101,7 @@ export class Egg {
   private _overrideHiddenAbility: boolean;
 
   private eggDescriptor?: string | undefined;
+  public readonly featuredSpecies?: SpeciesId | undefined;
 
   // #endregion Private properties
 
@@ -181,13 +183,13 @@ export class Egg {
         eggOptions?.isShiny ?? (activeOverrides.EGG_SHINY_OVERRIDE || this.rollShiny(eggOptions?.species));
       this._variantTier =
         eggOptions?.variantTier ?? activeOverrides.EGG_VARIANT_OVERRIDE ?? this.rollVariant(eggOptions?.species);
-      this._species = eggOptions?.species ?? this.rollSpecies()!; // TODO: Is this bang correct?
+      this._species = eggOptions?.species ?? this.rollSpecies(eggOptions?.featuredSpecies)!; // TODO: Is this bang correct?
 
       this._overrideHiddenAbility = eggOptions?.overrideHiddenAbility ?? false;
 
-      // Override egg tier and hatchwaves if species was given
+      // Use species defaults for omitted tier and hatch waves
       if (eggOptions?.species) {
-        this._tier = speciesDataRegistry.getEggTier(this.species);
+        this._tier = eggOptions.tier ?? speciesDataRegistry.getEggTier(this.species);
         this._hatchWaves = eggOptions.hatchWaves ?? this.getEggTierDefaultHatchWaves();
       }
       // If species has no variant, set variantTier to common. This needs to
@@ -217,6 +219,7 @@ export class Egg {
     );
 
     this.eggDescriptor = eggOptions?.eggDescriptor;
+    this.featuredSpecies = eggOptions?.featuredSpecies;
   }
 
   // #region Public methods
@@ -335,7 +338,7 @@ export class Egg {
       case EggSourceType.GACHA_LEGENDARY:
         return (
           this.eggDescriptor
-          ?? `${i18next.t("egg:gachaTypeLegendary")} (${speciesDataRegistry.getSpecies(getLegendaryGachaSpeciesForTimestamp(this.timestamp)).getName()})`
+          ?? `${i18next.t("egg:gachaTypeLegendary")} (${speciesDataRegistry.getSpecies(this.featuredSpecies ?? getLegendaryGachaSpeciesForTimestamp(this.timestamp)).getName()})`
         );
       case EggSourceType.GACHA_SHINY:
         return this.eggDescriptor ?? i18next.t("egg:gachaTypeShiny");
@@ -400,7 +403,7 @@ export class Egg {
           : EggTier.LEGENDARY;
   }
 
-  private rollSpecies(): SpeciesId | null {
+  private rollSpecies(featuredSpecies?: SpeciesId): SpeciesId | null {
     if (!globalScene) {
       return null;
     }
@@ -419,7 +422,7 @@ export class Egg {
       return rand ? SpeciesId.PHIONE : SpeciesId.MANAPHY;
     }
     if (this.tier === EggTier.LEGENDARY && this._sourceType === EggSourceType.GACHA_LEGENDARY && !randSeedInt(2)) {
-      return getLegendaryGachaSpeciesForTimestamp(this.timestamp);
+      return featuredSpecies ?? getLegendaryGachaSpeciesForTimestamp(this.timestamp);
     }
 
     let minStarterValue: number;

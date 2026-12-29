@@ -36,7 +36,10 @@ import {
   cyclePokemonStatus,
   openPokemonHpEditor,
   openPokemonLevelEditor,
+  openPokemonNameEditor,
+  openPokemonPokeballPicker,
   openPokemonQuickMod,
+  openPokemonSpeciesPicker,
 } from "#ui/inline-mod";
 import { getLearnableMoveSourceIconFrame } from "#ui/learnable-move-utils";
 import { MessageUiHandler } from "#ui/message-ui-handler";
@@ -2158,13 +2161,13 @@ class PartySlot extends Phaser.GameObjects.Container {
 
     this.slotPb = globalScene.add.sprite(0, 0, "party_pb");
     this.slotPb.setPosition(slotPb.x, slotPb.y);
-    bindModTap(this.slotPb, pos => openPokemonQuickMod(this.pokemon, pos, this.onRefresh));
+    bindModTap(this.slotPb, pos => openPokemonPokeballPicker(this.pokemon, pos, this.onRefresh));
     this.add(this.slotPb);
 
     this.pokemonIcon = globalScene.addPokemonIcon(this.pokemon, this.slotPb.x, this.slotPb.y, 0.5, 0.5, true);
     bindModTap(
       this.pokemonIcon,
-      pos => openPokemonQuickMod(this.pokemon, pos, this.onRefresh),
+      pos => openPokemonSpeciesPicker(this.pokemon, pos, this.onRefresh),
       new Phaser.Geom.Rectangle(-10, -10, 20, 20),
     );
     this.add(this.pokemonIcon);
@@ -2205,7 +2208,7 @@ class PartySlot extends Phaser.GameObjects.Container {
     )
       .setPositionRelative(slotLevelLabel, levelTextToLevelLabelOffset.x, levelTextToLevelLabelOffset.y)
       .setOrigin(0, 0.25);
-    bindTextTap(this.slotName, pos => openPokemonQuickMod(this.pokemon, pos, this.onRefresh));
+    bindTextTap(this.slotName, pos => openPokemonNameEditor(this.pokemon, pos, this.onRefresh));
     bindModTap(slotLevelLabel, pos => openPokemonLevelEditor(this.pokemon, pos, this.onRefresh));
     bindTextTap(slotLevelText, pos => openPokemonLevelEditor(this.pokemon, pos, this.onRefresh));
     slotInfoContainer.add([this.slotName, slotLevelLabel, slotLevelText]);

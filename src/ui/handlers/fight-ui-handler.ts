@@ -386,7 +386,7 @@ export class FightUiHandler extends UiHandler implements InfoToggle {
       }
 
       bindTextTap(moveText, (pos, pointer) => {
-        if (moveIndex >= pokemon.getMoveset().length || pointer.rightButtonDown()) {
+        if (moveIndex === this.getCursor() || moveIndex >= pokemon.getMoveset().length || pointer.rightButtonDown()) {
           openMovePicker(pokemon, moveIndex, pos, () => {
             this.movesContainer.removeAll(true);
             this.displayMoves();

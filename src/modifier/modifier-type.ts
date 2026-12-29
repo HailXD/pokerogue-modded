@@ -2846,6 +2846,22 @@ function getNewModifierTypeOption(
   return new ModifierTypeOption(modifierType as ModifierType, upgradeCount!); // TODO: is this bang correct?
 }
 
+export function getEditableRewards(): ModifierType[] {
+  const choices = new Map<string, ModifierType>();
+  for (const tier of Object.values(getModifierPoolForType(ModifierPoolType.PLAYER))) {
+    for (const { modifierType } of tier) {
+      if (modifierType instanceof ModifierTypeGenerator || !modifierType.id || choices.has(modifierType.id)) {
+        continue;
+      }
+      const factory = getModifierTypeFuncById(modifierType.id);
+      const type = getModifierType(factory);
+      type.setTier(modifierType.tier);
+      choices.set(type.id, type);
+    }
+  }
+  return Array.from(choices.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function getDefaultModifierTypeForTier(tier: ModifierTier): ModifierType {
   const modifierPool = getModifierPoolForType(ModifierPoolType.PLAYER);
   let modifierType: ModifierType | WeightedModifierType = modifierPool[tier || ModifierTier.COMMON][0];
@@ -2867,12 +2883,26 @@ export class ModifierTypeOption {
   }
 }
 
+const partyLuckEdits = new WeakMap<readonly Pokemon[], number>();
+
+export function setPartyLuckValue(party: readonly Pokemon[], value?: number): void {
+  if (value === undefined) {
+    partyLuckEdits.delete(party);
+  } else {
+    partyLuckEdits.set(party, Phaser.Math.Clamp(value, 0, 14));
+  }
+}
+
 /**
  * Calculates the team's luck value.
  * @param party The player's party.
  * @returns A number between 0 and 14 based on the party's total luck value, or a random number between 0 and 14 if the player is in Daily Run mode.
  */
 export function getPartyLuckValue(party: readonly Pokemon[]): number {
+  const edited = partyLuckEdits.get(party);
+  if (edited !== undefined) {
+    return edited;
+  }
   if (globalScene.gameMode.isDaily) {
     const DailyLuck = new NumberHolder(0);
     globalScene.executeWithSeedOffset(

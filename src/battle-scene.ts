@@ -45,6 +45,7 @@ import { Gender } from "#data/gender";
 import type { SpeciesFormChange } from "#data/pokemon-forms";
 import type { PokemonSpecies, PokemonSpeciesFilter } from "#data/pokemon-species";
 import { DelayedAttackTag } from "#data/positional-tags/positional-tag";
+import { getTerrainName, TerrainType } from "#data/terrain";
 import { getTypeRgb } from "#data/type";
 import { BattleType } from "#enums/battle-type";
 import type { BattlerIndex } from "#enums/battler-index";
@@ -71,7 +72,9 @@ import type { TrainerSlot } from "#enums/trainer-slot";
 import { TrainerType } from "#enums/trainer-type";
 import { TrainerVariant } from "#enums/trainer-variant";
 import type { UiWindowStyle } from "#enums/ui-window-style";
+import { UiMode } from "#enums/ui-mode";
 import { VolumeSetting } from "#enums/volume-setting";
+import { WeatherType } from "#enums/weather-type";
 import { NewArenaEvent } from "#events/battle-scene";
 import { Arena, getBiomeAssetRequests, getBiomeKey } from "#field/arena";
 import { ArenaBase } from "#field/arena-base";
@@ -105,6 +108,7 @@ import {
   getLuckString,
   getLuckTextTint,
   getPartyLuckValue,
+  setPartyLuckValue,
   type ModifierType,
   PokemonHeldItemModifierType,
 } from "#modifiers/modifier-type";
@@ -140,9 +144,8 @@ import { ArenaFlyout } from "#ui/arena-flyout";
 import { CandyBar } from "#ui/candy-bar";
 import { CharSprite } from "#ui/char-sprite";
 import {
+  bindModTap,
   bindTextTap,
-  cyclePokemonShiny,
-  describeShinyState,
   inlineMod,
   openBiomePicker,
   openMoneyEditor,
@@ -173,7 +176,7 @@ import { getEnumValues } from "#utils/enums";
 import { cachedFetch } from "#utils/fetch-utils";
 import { getModifierPoolForType, getModifierType } from "#utils/modifier-utils";
 import { decodeNickname } from "#utils/pokemon-utils";
-import { capitalizeFirstLetterOnly } from "#utils/strings";
+import { capitalizeFirstLetterOnly, toCamelCase } from "#utils/strings";
 import i18next from "i18next";
 import Phaser from "phaser";
 
@@ -678,45 +681,60 @@ export class BattleScene extends SceneBase {
       });
     });
 
-    const openLuckMenu = (pos: { x: number; y: number }) => {
+    const editLuck = (pos: { x: number; y: number }) => {
       const party = this.getPlayerParty();
-      if (!party.length) {
-        return;
-      }
-      inlineMod.openMenu({
+      const update = (value?: number) => {
+        setPartyLuckValue(party, value);
+        this.updateAndShowText(0);
+      };
+      inlineMod.openNumber({
         pos,
-        title: "Party Luck & Shiny",
-        searchable: false,
-        width: 162,
-        items: [
-          {
-            label: "Max Party Luck (SSS)",
-            style: TextStyle.SUMMARY_GOLD,
-            keepOpen: true,
-            onSelect: () => {
-              for (const p of party) {
-                p.shiny = true;
-                p.variant = 2;
-                p.luck = 3;
-                p.loadAssets(false).then(() => p.updateRenderNodeData());
-              }
-              this.updateAndShowText(0);
-            },
-          },
-          ...party.map(p => ({
-            label: p.getNameToRender({ prependFormName: false }),
-            rightText: () => `${describeShinyState(p.shiny, p.variant)} (${p.getLuck()})`,
-            style: () => (p.shiny ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-            keepOpen: true,
-            onSelect: () => {
-              cyclePokemonShiny(p, false, () => this.updateAndShowText(0));
-            },
-          })),
+        title: this.luckLabelText.text,
+        value: getPartyLuckValue(party),
+        max: 14,
+        steps: [
+          { label: "D", setValue: 0 },
+          { label: "-1", delta: -1 },
+          { label: "+1", delta: 1 },
+          { label: "SSS", setValue: 14 },
+          { label: "RST", action: () => { update(); return undefined; } },
         ],
+        onChange: update,
       });
     };
-    bindTextTap(this.luckText, openLuckMenu);
-    bindTextTap(this.luckLabelText, openLuckMenu);
+    bindTextTap(this.luckText, editLuck);
+    bindTextTap(this.luckLabelText, editLuck);
+
+    bindModTap(this.arenaBg, pos => {
+      if (!this.arena || !this.currentBattle || this.ui?.mode !== UiMode.COMMAND || pos.y >= this.scaledCanvas.height - 48) {
+        return;
+      }
+      const arena = this.arena;
+      const sky = pos.y < (this.scaledCanvas.height - 48) / 2;
+      inlineMod.openMenu({
+        pos,
+        searchable: false,
+        items: sky
+          ? getEnumValues(WeatherType).map(type => ({
+              label: type === WeatherType.NONE ? "—" : i18next.t(`arenaFlyout:${toCamelCase(WeatherType[type])}`),
+              rightText: type === arena.weatherType ? "*" : "",
+              onSelect: () => {
+                if (type !== arena.weatherType && !arena.trySetWeather(type)) {
+                  this.ui.playError();
+                }
+              },
+            }))
+          : getEnumValues(TerrainType).map(type => ({
+              label: getTerrainName(type) || "—",
+              rightText: type === arena.terrainType ? "*" : "",
+              onSelect: () => {
+                if (type !== arena.terrainType && !arena.trySetTerrain(type)) {
+                  this.ui.playError();
+                }
+              },
+            })),
+      });
+    });
 
     this.arenaFlyout = new ArenaFlyout();
     this.pokemonInfoContainer = new PokemonInfoContainer(this.scaledCanvas.width + 52, -this.scaledCanvas.height + 66) //

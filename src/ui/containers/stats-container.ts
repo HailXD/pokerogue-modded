@@ -175,7 +175,7 @@ export class StatsContainer extends Phaser.GameObjects.Container {
           label: "ALL31",
           action: () => {
             applyIv("all", 31);
-            return 31;
+            return undefined;
           },
         },
       ],

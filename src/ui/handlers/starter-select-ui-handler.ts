@@ -587,7 +587,7 @@ export class StarterSelectUiHandler extends MessageUiHandler {
             action: () => {
               setCustomRunValueLimit(null);
               this.tryUpdateValue();
-              return getRunValueLimit();
+              return undefined;
             },
           },
         ],
@@ -3599,7 +3599,7 @@ export class StarterSelectUiHandler extends MessageUiHandler {
           width: 164,
           items: validMoves.map(move => ({
             label: move.name,
-            rightText: `${move.pp}PP`,
+            rightText: this.starterMoveset?.[slot] === move.id ? "*" : `${move.pp}PP`,
             style: () => (this.starterMoveset?.[slot] === move.id ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
             onSelect: () => {
               if (!this.starterMoveset) {

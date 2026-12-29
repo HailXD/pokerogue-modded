@@ -7,7 +7,7 @@ import { Stat } from "#enums/stat";
 import type { PlayerPokemon } from "#field/pokemon";
 import type { BattleInfoParamList } from "#ui/battle-info";
 import { BattleInfo } from "#ui/battle-info";
-import { bindModTap, openPokemonHpEditor, openPokemonLevelEditor } from "#ui/inline-mod";
+import { bindModTap, openPokemonExpEditor, openPokemonHpEditor } from "#ui/inline-mod";
 import { getLocalizedSpriteKey } from "#utils/common";
 import Phaser from "phaser";
 
@@ -103,11 +103,13 @@ export class PlayerBattleInfo extends BattleInfo {
       },
       new Phaser.Geom.Rectangle(-56, -6, 60, 14),
     );
-    bindModTap(this.expBarLabel, pos => {
+    const editExp = (pos: { x: number; y: number }) => {
       if (this.pokemonRef) {
-        openPokemonLevelEditor(this.pokemonRef, pos);
+        openPokemonExpEditor(this.pokemonRef, pos);
       }
-    });
+    };
+    bindModTap(this.expBarLabel, editExp);
+    bindModTap(this.expBar, editExp, new Phaser.Geom.Rectangle(0, -1, 85, 6));
   }
 
   override initInfo(pokemon: PlayerPokemon): void {

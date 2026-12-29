@@ -18,6 +18,8 @@ import {
   openPokemonLevelEditor,
   openPokemonQuickMod,
   openPokemonStagesMenu,
+  openPokemonNameEditor,
+  openPokemonStageEditor,
   openPokemonTeraMenu,
 } from "#ui/inline-mod";
 import { addTextObject } from "#ui/text";
@@ -203,6 +205,16 @@ export abstract class BattleInfo extends Phaser.GameObjects.Container {
       if (isHp) {
         statLabel.setVisible(false);
         statNumber.setVisible(false);
+      } else {
+        const editStage = (pos: { x: number; y: number }) => {
+          const pokemon = this.pokemonRef;
+          if (!pokemon || this.statsContainer.alpha <= 0.5) {
+            return;
+          }
+          openPokemonStageEditor(pokemon, s, pos);
+        };
+        bindModTap(statLabel, editStage);
+        bindModTap(statNumber, editStage);
       }
     }
   }
@@ -292,7 +304,7 @@ export abstract class BattleInfo extends Phaser.GameObjects.Container {
     });
     bindTextTap(this.nameText, pos => {
       if (this.pokemonRef) {
-        openPokemonQuickMod(this.pokemonRef, pos);
+        openPokemonNameEditor(this.pokemonRef, pos);
       }
     });
     bindTextTap(this.genderText, () => {

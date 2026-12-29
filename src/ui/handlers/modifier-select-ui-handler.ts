@@ -11,10 +11,10 @@ import { ShopCursorTarget } from "#enums/shop-cursor-target";
 import { TextStyle } from "#enums/text-style";
 import { HealShopCostModifier, LockModifierTiersModifier, PokemonHeldItemModifier } from "#modifiers/modifier";
 import type { ModifierTypeOption } from "#modifiers/modifier-type";
-import { getPlayerShopModifierTypeOptionsForWave, TmModifierType } from "#modifiers/modifier-type";
+import { getEditableRewards, getPlayerShopModifierTypeOptionsForWave, TmModifierType } from "#modifiers/modifier-type";
 import type { ModifierSelectCallback } from "#phases/select-modifier-phase";
 import { AwaitableUiHandler } from "#ui/awaitable-ui-handler";
-import { bindTextTap, inlineMod } from "#ui/inline-mod";
+import { bindModTap, bindTextTap, inlineMod } from "#ui/inline-mod";
 import { MoveInfoOverlay } from "#ui/move-info-overlay";
 import { addTextObject, getModifierTierTextTint, getTextColor, getTextStyleOptions, getTextWithColors } from "#ui/text";
 import { fixedInt, formatMoney, NumberHolder } from "#utils/common";
@@ -45,7 +45,7 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
    * If reroll cost is negative, it is assumed there are 0 items in the shop.
    * It will cause reroll button to be disabled, and a "Continue" button to show in the place of shop items
    */
-  private rerollCost: number;
+  public rerollCost: number;
   private transferButtonWidth: number;
   private checkButtonWidth: number;
 
@@ -108,6 +108,9 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
     this.rerollCostText.setOrigin(0, 0);
     this.rerollCostText.setPositionRelative(rerollButtonText, rerollButtonText.displayWidth + 5, 1);
     bindTextTap(this.rerollCostText, pos => {
+      if (!this.awaitingActionInput || this.rerollCost < 0) {
+        return;
+      }
       inlineMod.openNumber({
         pos,
         title: "Reroll Cost",
@@ -139,9 +142,10 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
     );
     this.lockRarityButtonText.setOrigin(0, 0);
     bindTextTap(this.lockRarityButtonText, () => {
-      globalScene.lockModifierTiers = !globalScene.lockModifierTiers;
-      this.updateLockRaritiesText();
-      this.getUi().playSelect();
+      if (this.awaitingActionInput) {
+        this.onActionInput?.(0, 3);
+        this.getUi().playSelect();
+      }
     });
     this.lockRarityButtonContainer.add(this.lockRarityButtonText);
 
@@ -245,6 +249,17 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
       globalScene.add.existing(option);
       this.modifierContainer.add(option);
       this.options.push(option);
+      option.bindRewardEdit(() => this.awaitingActionInput && this.player, () => {
+        this.setRowCursor(1);
+        this.setCursor(m);
+        if (globalScene.lockModifierTiers) {
+          const phase = globalScene.phaseManager.getCurrentPhase();
+          if (phase?.is("SelectModifierPhase")) {
+            this.setRerollCost(phase.getRerollCost(true));
+            this.updateRerollCostText();
+          }
+        }
+      });
     }
 
     // Set "Continue" button height based on number of rows in healing items shop
@@ -1092,6 +1107,36 @@ class ModifierOption extends Phaser.GameObjects.Container {
     promiseHolder.push(Promise.allSettled([...animPromises, ...finalPromises]).then());
 
     await Promise.allSettled(animPromises);
+  }
+
+  bindRewardEdit(enabled: () => boolean, refresh: () => void): void {
+    const edit = (pos: { x: number; y: number }) => {
+      if (!enabled() || !this.modifierTypeOption.type) {
+        return;
+      }
+      const option = this.modifierTypeOption;
+      inlineMod.openMenu({
+        pos,
+        title: option.type.name,
+        searchable: true,
+        items: getEditableRewards().map(type => ({
+          label: type.name,
+          rightText: type.id === option.type.id ? "*" : "",
+          onSelect: () => {
+            option.type = type;
+            option.upgradeCount = 0;
+            this.item.setFrame(type.iconImage);
+            this.itemText.setText(type.name).clearTint();
+            if (type.tier) {
+              this.itemText.setTint(getModifierTierTextTint(type.tier));
+            }
+            refresh();
+          },
+        })),
+      });
+    };
+    bindModTap(this.item, edit);
+    bindTextTap(this.itemText, edit);
   }
 
   getPbAtlasKey(tierOffset = 0) {

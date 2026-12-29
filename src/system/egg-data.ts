@@ -7,6 +7,7 @@ import type { VariantTier } from "#enums/variant-tier";
 export class EggData {
   public id: number;
   public tier: EggTier;
+  public featuredSpecies?: SpeciesId | undefined;
   public sourceType: EggSourceType;
   public hatchWaves: number;
   public timestamp: number;
@@ -19,6 +20,7 @@ export class EggData {
   constructor(source: Egg | any) {
     const sourceEgg = source instanceof Egg ? (source as Egg) : null;
     this.id = sourceEgg ? sourceEgg.id : source.id;
+    this.featuredSpecies = source.featuredSpecies;
     // TODO: If `id` is `undefined`, the tier will become `NaN`
     this.tier = sourceEgg ? sourceEgg.tier : (source.tier ?? Math.floor(this.id / EGG_SEED));
     // legacy egg
@@ -51,6 +53,7 @@ export class EggData {
     return new Egg({
       id: this.id,
       tier: this.tier,
+      featuredSpecies: this.featuredSpecies,
       sourceType: this.sourceType,
       hatchWaves: this.hatchWaves,
       timestamp: this.timestamp,

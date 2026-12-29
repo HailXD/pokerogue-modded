@@ -21,6 +21,7 @@ import { BATTLE_STATS, getStatKey, PERMANENT_STATS } from "#enums/stat";
 import type { ValidStatusEffect } from "#enums/status-effect";
 import { StatusEffect } from "#enums/status-effect";
 import { TextStyle } from "#enums/text-style";
+import { UiMode } from "#enums/ui-mode";
 import { getBiomeKey } from "#field/arena";
 import type { EnemyPokemon, Pokemon } from "#field/pokemon";
 import { PokemonMove } from "#moves/pokemon-move";
@@ -28,7 +29,6 @@ import type { Variant } from "#sprites/variant";
 import { achvs } from "#system/achv";
 import type { StarterSpeciesId } from "#types/starter-species-id";
 import type { EnemyBattleInfo } from "#ui/enemy-battle-info";
-import { ScrollBar } from "#ui/scroll-bar";
 import { addTextInputObject, addTextObject, getTextColor } from "#ui/text";
 import { addWindow, WindowVariant } from "#ui/ui-theme";
 import { getBiomeName, getShinyDescriptor } from "#utils/common";
@@ -41,16 +41,11 @@ import type InputText from "phaser4-rex-plugins/plugins/inputtext";
 
 // CONSTANTS
 const SCREEN_PADDING = 3;
-const MAX_VISIBLE_ROWS = 7;
-const ROW_HEIGHT = 13;
-const MENU_PADDING_X = 6;
-const MENU_PADDING_Y = 5;
-const SEARCH_ROW_HEIGHT = 15;
-const HEADER_ROW_HEIGHT = 13;
-const NUMBER_PANEL_MIN_WIDTH = 132;
-const NUMBER_PANEL_HEIGHT = 38;
-const TEXT_PANEL_WIDTH = 148;
-const TEXT_PANEL_HEIGHT = 24;
+const FIELD_HEIGHT = 18;
+const CONTROL_WIDTH = 19;
+const NUMBER_WIDTH = 66;
+const NAME_WIDTH = 110;
+const FIELD_GAP = 2;
 const MAX_IV = 31;
 const MAX_LEVEL = 100000;
 const MAX_STAGE = 6;
@@ -58,7 +53,6 @@ const MIN_STAGE = -6;
 const MAX_PP_UP = 3;
 const MAX_FRIENDSHIP = 255;
 const MAX_SAFE_COUNT = 999999999;
-const DRAG_SCROLL_STEP = 10;
 const STATUS_CYCLE: readonly StatusEffect[] = [
   StatusEffect.NONE,
   StatusEffect.PARALYSIS,
@@ -126,7 +120,6 @@ export interface InlineMenuItem {
   rightText?: string | (() => string);
   style?: TextStyle | (() => TextStyle);
   searchKey?: string;
-  keepOpen?: boolean;
   onSelect: (pos: InlinePoint) => void;
 }
 
@@ -136,7 +129,6 @@ export interface InlineMenuConfig {
   searchable?: boolean;
   width?: number;
   items: InlineMenuItem[];
-  onBack?: () => void;
 }
 
 export function getScaledPointer(pointer?: Phaser.Input.Pointer): InlinePoint {
@@ -201,12 +193,10 @@ export function bindTextTap(
 class InlineModManager {
   private sceneRef: unknown = null;
   private root: Phaser.GameObjects.Container | null = null;
-  private backdrop: Phaser.GameObjects.Rectangle | null = null;
   private panel: Phaser.GameObjects.Container | null = null;
   private activeInput: InputText | null = null;
-  private commitFn: (() => void) | null = null;
-  private wheelFn: ((deltaY: number, shiftKey: boolean) => void) | null = null;
-  private keyHandler: ((button: Button) => boolean) | null = null;
+  private commitFn: ((value: string) => void) | null = null;
+  private step: ((delta: number) => void) | null = null;
   private openState = false;
   private domBound = false;
 
@@ -218,41 +208,45 @@ class InlineModManager {
     if (!this.domBound && typeof window !== "undefined") {
       this.domBound = true;
       window.addEventListener("keydown", e => {
-        if (e.key === "Escape" && this.isOpen()) {
-          e.preventDefault();
-          e.stopPropagation();
-          globalScene.ui?.playSelect();
-          this.close(false);
+        if (!this.isOpen() || e.isComposing) {
+          return;
         }
-      });
-      window.addEventListener(
-        "wheel",
-        e => {
-          if (this.isOpen() && this.wheelFn) {
-            e.preventDefault();
-            this.wheelFn(e.deltaY, e.shiftKey);
-          }
-        },
-        { passive: false },
-      );
+        if (e.key === "Escape" || e.key === "Enter") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          this.close(e.key === "Enter");
+        } else if (this.step && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          this.step((e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : 1));
+        } else if (e.target === this.activeInput?.node) {
+          e.stopPropagation();
+        }
+      }, true);
+      window.addEventListener("wheel", e => {
+        if (this.isOpen() && this.step && e.deltaY) {
+          e.preventDefault();
+          this.step((e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 10 : 1));
+        }
+      }, { passive: false });
     }
 
     if (this.sceneRef !== globalScene || !this.root?.scene) {
       this.sceneRef = globalScene;
       this.root = globalScene.add.container(0, 0).setName("inline-mod-root").setVisible(false);
-      this.backdrop = globalScene.add
+      const backdrop = globalScene.add
         .rectangle(0, 0, globalScene.scaledCanvas.width, globalScene.scaledCanvas.height, 0x000000, 0.001)
         .setOrigin(0)
         .setInteractive();
-      this.backdrop.on(
+      backdrop.on(
         "pointerdown",
         (_p: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
           event?.stopPropagation();
-          this.close(true);
+          this.close(false);
         },
       );
       this.panel = globalScene.add.container(0, 0).setName("inline-mod-panel");
-      this.root.add([this.backdrop, this.panel]);
+      this.root.add([backdrop, this.panel]);
       globalScene.uiContainer.add(this.root);
     }
 
@@ -260,576 +254,243 @@ class InlineModManager {
     return this.root;
   }
 
-  private clampPanelPos(pos: InlinePoint, width: number, height: number): InlinePoint {
-    const maxW = globalScene.scaledCanvas.width;
-    const maxH = globalScene.scaledCanvas.height;
-    const x = Phaser.Math.Clamp(pos.x - Math.round(width * 0.35), SCREEN_PADDING, maxW - width - SCREEN_PADDING);
-    const y = Phaser.Math.Clamp(pos.y + 4, SCREEN_PADDING, maxH - height - SCREEN_PADDING);
-    return { x, y };
-  }
-
-  public close(commit = true): void {
+  public close(commit = false): void {
     if (!this.openState) {
       return;
     }
-    if (commit && this.commitFn) {
-      const fn = this.commitFn;
-      this.commitFn = null;
-      fn();
-    } else {
-      this.commitFn = null;
-    }
+    const apply = this.commitFn;
+    const value = this.activeInput?.text.trim() ?? "";
     this.openState = false;
-    this.wheelFn = null;
-    this.keyHandler = null;
-    if (this.activeInput) {
-      this.activeInput.setBlur();
-      this.activeInput = null;
-    }
+    this.commitFn = null;
+    this.step = null;
+    this.activeInput?.setBlur();
+    this.activeInput = null;
     this.panel?.removeAll(true);
     this.root?.setVisible(false);
+    if (commit) {
+      apply?.(value);
+    }
   }
 
   public processInput(button: Button): boolean {
     if (!this.isOpen()) {
       return false;
     }
-    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
-    if (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement) {
-      if (button === Button.SUBMIT) {
-        globalScene.ui?.playSelect();
+    switch (button) {
+      case Button.CANCEL:
+        this.close(false);
+        break;
+      case Button.ACTION:
+      case Button.SUBMIT:
         this.close(true);
-      }
-      return true;
-    }
-    if (this.keyHandler) {
-      return this.keyHandler(button);
-    }
-    if (button === Button.CANCEL || button === Button.SUBMIT || button === Button.ACTION) {
-      globalScene.ui?.playSelect();
-      this.close(button !== Button.CANCEL);
-      return true;
+        break;
+      case Button.LEFT:
+      case Button.DOWN:
+        this.step?.(-1);
+        break;
+      case Button.RIGHT:
+      case Button.UP:
+        this.step?.(1);
+        break;
     }
     return true;
   }
 
-  public openNumber(config: InlineNumberConfig): void {
-    this.ensureRoot();
+  private begin(pos: InlinePoint, width: number, anchor: number, reverse = false): void {
+    const height = FIELD_HEIGHT;
     this.close(false);
+    const root = this.ensureRoot();
     this.openState = true;
-    this.root!.setVisible(true);
+    root.setVisible(true);
+    const { width: w, height: h } = globalScene.scaledCanvas;
+    this.panel!.setPosition(
+      Phaser.Math.Clamp(Math.round(pos.x - anchor), SCREEN_PADDING, w - width - SCREEN_PADDING),
+      Phaser.Math.Clamp(Math.round(pos.y - FIELD_HEIGHT / 2), SCREEN_PADDING, h - height - SCREEN_PADDING),
+    );
+    const bg = addWindow(0, 0, width, height, false, false, 0, 0, WindowVariant.XTHIN);
+    bindModTap(bg, () => {}, new Phaser.Geom.Rectangle(0, 0, width, height));
+    this.panel!.add(bg);
+    const controls = reverse ? 0 : width - CONTROL_WIDTH * 2;
+    this.button(controls, CONTROL_WIDTH, "OK", () => this.close(true), TextStyle.SUMMARY_GREEN);
+    this.button(controls + CONTROL_WIDTH, CONTROL_WIDTH, "X", () => this.close(false), TextStyle.SUMMARY_PINK);
+  }
 
+  private button(x: number, width: number, label: string, select: () => void, style = TextStyle.SUMMARY_BLUE) {
+    const hit = globalScene.add.rectangle(x, 0, width, FIELD_HEIGHT, 0xffffff, 0.001).setOrigin(0);
+    const text = addTextObject(x + width / 2, FIELD_HEIGHT / 2, label, style).setOrigin(0.5);
+    if (text.displayWidth > width - FIELD_GAP) {
+      text.displayWidth = width - FIELD_GAP;
+    }
+    let pressed: Phaser.Input.Pointer | undefined;
+    bindModTap(hit, (_pos, pointer) => {
+      pressed = pointer;
+    });
+    hit.on("pointerout", () => {
+      pressed = undefined;
+    });
+    hit.on("pointerup", (pointer: Phaser.Input.Pointer) => {
+      if (pressed !== pointer) {
+        return;
+      }
+      pressed = undefined;
+      globalScene.ui.playSelect();
+      select();
+    });
+    this.panel!.add([hit, text]);
+    return text;
+  }
+
+  private field(x: number, width: number, title: string, value: string, length: number, numeric = false) {
+    const input = addTextInputObject(x + 3, 1, (width - 5) * 6, (FIELD_HEIGHT - 2) * 6, TextStyle.WINDOW, {
+      type: "text",
+      maxLength: length,
+    }).setOrigin(0);
+    this.panel!.add(input);
+    this.activeInput = input;
+    input.text = value;
+    const node = input.node as HTMLInputElement;
+    node.setAttribute("aria-label", title);
+    node.autocomplete = "off";
+    node.spellcheck = false;
+    node.inputMode = numeric ? "numeric" : "text";
+    node.enterKeyHint = "done";
+    node.style.background = "transparent";
+    node.style.color = getTextColor(TextStyle.WINDOW, false);
+    node.style.textAlign = "center";
+    node.style.padding = "0";
+    input.setFocus();
+    node.select();
+    return input;
+  }
+
+  public openNumber(config: InlineNumberConfig): void {
     const min = config.min ?? 0;
     const max = config.max ?? MAX_SAFE_COUNT;
-    let current = Phaser.Math.Clamp(Math.round(config.value), min, max);
-
+    const clamp = (n: number) => Phaser.Math.Clamp(Math.round(n), min, max);
     const steps: InlineStepChip[] = config.steps ?? [
-      { label: "0", setValue: min },
       { label: "-10", delta: -10 },
       { label: "-1", delta: -1 },
       { label: "+1", delta: 1 },
       { label: "+10", delta: 10 },
     ];
-
-    const chipLabels = steps.map(s => s.label);
-    const estChipsWidth = chipLabels.reduce((acc, l) => acc + l.length * 5 + 9, 8);
-    const panelWidth = Math.min(
-      globalScene.scaledCanvas.width - SCREEN_PADDING * 2,
-      Math.max(NUMBER_PANEL_MIN_WIDTH, estChipsWidth),
-    );
-    const placed = this.clampPanelPos(config.pos, panelWidth, NUMBER_PANEL_HEIGHT);
-    this.panel!.setPosition(placed.x, placed.y);
-
-    const bg = addWindow(0, 0, panelWidth, NUMBER_PANEL_HEIGHT, false, false, 0, 0, WindowVariant.XTHIN);
-    bg.setInteractive(new Phaser.Geom.Rectangle(0, 0, panelWidth, NUMBER_PANEL_HEIGHT), Phaser.Geom.Rectangle.Contains);
-    bg.on(
-      "pointerdown",
-      (_p: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
-        event?.stopPropagation();
-      },
-    );
-    this.panel!.add(bg);
-
-    const titleText = addTextObject(5, 4, config.title, TextStyle.SUMMARY_GOLD);
-    this.panel!.add(titleText);
-
-    const okBg = addWindow(panelWidth - 21, 3, 17, 14, false, false, 0, 0, WindowVariant.XTHIN);
-    const okLabel = addTextObject(panelWidth - 12.5, 4, "OK", TextStyle.SUMMARY_GREEN).setOrigin(0.5, 0);
-    bindModTap(okBg, () => {
-      globalScene.ui?.playSelect();
-      this.close(true);
-    }, new Phaser.Geom.Rectangle(0, 0, 17, 14));
-    this.panel!.add([okBg, okLabel]);
-
-    const inputX = Math.max(46, Math.min(panelWidth - 76, Math.ceil(titleText.displayWidth) + 9));
-    const inputW = Math.max(36, panelWidth - 24 - inputX);
-    const inputBg = addWindow(inputX, 3, inputW, 14, false, false, 0, 0, WindowVariant.XTHIN);
-    const input = addTextInputObject(inputX + 3, 2, (inputW - 4) * 5.5, 96, TextStyle.TOOLTIP_CONTENT, {
-      type: "text",
-      maxLength: 12,
-    }).setOrigin(0);
-    input.text = current.toString();
-    this.activeInput = input;
-    this.panel!.add([inputBg, input]);
-
-    const applyValue = (nextVal: number, syncInput = true) => {
-      const clamped = Phaser.Math.Clamp(Math.round(nextVal), min, max);
-      current = clamped;
-      if (syncInput && this.activeInput) {
-        this.activeInput.text = clamped.toString();
-      }
-      config.onChange(clamped);
-    };
-
-    input.on("textchange", () => {
+    const sizes = steps.map(s => Math.max(CONTROL_WIDTH, s.label.length * 5 + 6));
+    const inputWidth = Math.max(NUMBER_WIDTH, String(max).length * 5 + 8);
+    const width = inputWidth + sizes.reduce((a, b) => a + b, 0) + CONTROL_WIDTH * 2;
+    const reverse = config.pos.x > globalScene.scaledCanvas.width / 2;
+    const x = reverse ? width - inputWidth : 0;
+    this.begin(config.pos, width, x + inputWidth / 2, reverse);
+    const input = this.field(x, inputWidth, config.title, String(config.value), 17, min >= 0);
+    let pending: InlineStepChip | undefined;
+    const read = () => {
       const raw = input.text.trim();
-      if (raw === "" || raw === "-") {
-        return;
-      }
-      const parsed = Number.parseInt(raw, 10);
-      if (!Number.isNaN(parsed)) {
-        applyValue(parsed, false);
-      }
+      return /^-?\d+$/.test(raw) ? clamp(Number(raw)) : config.value;
+    };
+    input.on("textchange", () => {
+      pending = undefined;
     });
-
-    this.commitFn = () => {
-      const parsed = Number.parseInt(input.text.trim(), 10);
-      if (!Number.isNaN(parsed)) {
-        applyValue(parsed, false);
-      }
+    this.step = delta => {
+      input.text = String(clamp(read() + delta));
+      pending = undefined;
     };
-
-    let chipX = 4;
-    const availW = panelWidth - 8;
-    const perChipExtra = Math.max(
-      0,
-      Math.floor((availW - steps.reduce((sum, s) => sum + Math.max(16, s.label.length * 4.6 + 6), 0)) / Math.max(steps.length, 1)),
-    );
-
-    for (const step of steps) {
-      const chipW = Math.max(16, Math.round(step.label.length * 4.6 + 6) + perChipExtra);
-      if (chipX + chipW > panelWidth - 3) {
-        break;
+    let left = reverse ? CONTROL_WIDTH * 2 : inputWidth;
+    steps.forEach((step, i) => {
+      this.button(left, sizes[i], step.label, () => {
+        if (step.action) {
+          input.text = step.label;
+          pending = step;
+        } else {
+          input.text = String(clamp(step.setValue ?? read() + (step.delta ?? 0)));
+          pending = undefined;
+        }
+      });
+      left += sizes[i];
+    });
+    this.commitFn = value => {
+      if (pending?.action) {
+        const result = pending.action();
+        if (result !== undefined) {
+          config.onChange(clamp(result));
+        }
+      } else if (/^-?\d+$/.test(value)) {
+        const next = clamp(Number(value));
+        if (next !== config.value) {
+          config.onChange(next);
+        }
       }
-      const chipBg = addWindow(chipX, 20, chipW, 14, false, false, 0, 0, WindowVariant.XTHIN);
-      const chipText = addTextObject(chipX + chipW / 2, 21, step.label, TextStyle.WINDOW).setOrigin(0.5, 0);
-      bindModTap(
-        chipBg,
-        () => {
-          globalScene.ui?.playSelect();
-          if (step.action) {
-            const acted = step.action();
-            if (acted !== undefined) {
-              applyValue(acted, true);
-            }
-            return;
-          }
-          if (step.setValue !== undefined) {
-            applyValue(step.setValue, true);
-          } else if (step.delta !== undefined) {
-            applyValue(current + step.delta, true);
-          }
-        },
-        new Phaser.Geom.Rectangle(0, 0, chipW, 14),
-      );
-      this.panel!.add([chipBg, chipText]);
-      chipX += chipW + 2;
-    }
-
-    this.wheelFn = (deltaY, shiftKey) => {
-      const stepSize = shiftKey ? 10 : 1;
-      applyValue(current + (deltaY < 0 ? stepSize : -stepSize), true);
-      globalScene.ui?.playSelect();
-    };
-
-    this.keyHandler = button => {
-      switch (button) {
-        case Button.LEFT:
-        case Button.DOWN:
-          applyValue(current - (button === Button.DOWN ? 10 : 1), true);
-          globalScene.ui?.playSelect();
-          return true;
-        case Button.RIGHT:
-        case Button.UP:
-          applyValue(current + (button === Button.UP ? 10 : 1), true);
-          globalScene.ui?.playSelect();
-          return true;
-        case Button.ACTION:
-        case Button.SUBMIT:
-          globalScene.ui?.playSelect();
-          this.close(true);
-          return true;
-        case Button.CANCEL:
-          globalScene.ui?.playSelect();
-          this.close(false);
-          return true;
-      }
-      return true;
     };
   }
 
   public openText(config: InlineTextConfig): void {
-    this.ensureRoot();
-    this.close(false);
-    this.openState = true;
-    this.root!.setVisible(true);
-
-    const hasReset = !!config.onReset;
-    const panelWidth = hasReset ? TEXT_PANEL_WIDTH + 22 : TEXT_PANEL_WIDTH;
-    const placed = this.clampPanelPos(config.pos, panelWidth, TEXT_PANEL_HEIGHT);
-    this.panel!.setPosition(placed.x, placed.y);
-
-    const bg = addWindow(0, 0, panelWidth, TEXT_PANEL_HEIGHT, false, false, 0, 0, WindowVariant.XTHIN);
-    bg.setInteractive(new Phaser.Geom.Rectangle(0, 0, panelWidth, TEXT_PANEL_HEIGHT), Phaser.Geom.Rectangle.Contains);
-    bg.on(
-      "pointerdown",
-      (_p: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
-        event?.stopPropagation();
-      },
-    );
-    this.panel!.add(bg);
-
-    const titleText = addTextObject(5, 5, config.title, TextStyle.SUMMARY_GOLD);
-    this.panel!.add(titleText);
-
-    const rightReserve = hasReset ? 42 : 21;
-    const inputX = Math.min(54, Math.ceil(titleText.displayWidth) + 8);
-    const inputW = Math.max(44, panelWidth - rightReserve - inputX);
-
-    const inputBg = addWindow(inputX, 4, inputW, 15, false, false, 0, 0, WindowVariant.XTHIN);
-    const input = addTextInputObject(inputX + 3, 3, (inputW - 4) * 5.5, 96, TextStyle.TOOLTIP_CONTENT, {
-      type: "text",
-      maxLength: config.maxLength ?? 18,
-    }).setOrigin(0);
-    input.text = config.value;
-    this.activeInput = input;
-    this.panel!.add([inputBg, input]);
-
-    setTimeout(() => {
-      if (this.activeInput === input) {
+    const width = NAME_WIDTH + CONTROL_WIDTH * 2 + (config.onReset ? 24 : 0);
+    this.begin(config.pos, width, NAME_WIDTH / 2);
+    const input = this.field(0, NAME_WIDTH, config.title, config.value, config.maxLength ?? 18);
+    if (config.onReset) {
+      this.button(NAME_WIDTH, 24, "CLR", () => {
+        input.text = "";
         input.setFocus();
-      }
-    }, 40);
-
-    if (hasReset) {
-      const rstBg = addWindow(panelWidth - 40, 4, 18, 15, false, false, 0, 0, WindowVariant.XTHIN);
-      const rstText = addTextObject(panelWidth - 31, 5, "CLR", TextStyle.SUMMARY_PINK).setOrigin(0.5, 0);
-      bindModTap(
-        rstBg,
-        () => {
-          globalScene.ui?.playSelect();
-          const resetVal = config.onReset!();
-          input.text = resetVal;
-          config.onChange(resetVal);
-          this.close(false);
-        },
-        new Phaser.Geom.Rectangle(0, 0, 18, 15),
-      );
-      this.panel!.add([rstBg, rstText]);
+      });
     }
-
-    const okBg = addWindow(panelWidth - 20, 4, 16, 15, false, false, 0, 0, WindowVariant.XTHIN);
-    const okText = addTextObject(panelWidth - 12, 5, "OK", TextStyle.SUMMARY_GREEN).setOrigin(0.5, 0);
-    bindModTap(
-      okBg,
-      () => {
-        globalScene.ui?.playSelect();
-        this.close(true);
-      },
-      new Phaser.Geom.Rectangle(0, 0, 16, 15),
-    );
-    this.panel!.add([okBg, okText]);
-
-    this.commitFn = () => {
-      config.onChange(input.text.trim());
+    this.commitFn = value => {
+      if (!value && config.onReset) {
+        config.onReset();
+      } else if (value !== config.value) {
+        config.onChange(value);
+      }
     };
   }
 
   public openMenu(config: InlineMenuConfig): void {
-    this.ensureRoot();
-    this.close(false);
-    this.openState = true;
-    this.root!.setVisible(true);
-
-    const useSearch = config.searchable ?? config.items.length > 8;
-    const hasHeader = !!config.title || !!config.onBack;
-    const visibleRows = Math.min(MAX_VISIBLE_ROWS, Math.max(1, config.items.length));
-    const topOffset = MENU_PADDING_Y + (hasHeader ? HEADER_ROW_HEIGHT : 0) + (useSearch ? SEARCH_ROW_HEIGHT : 0);
-    const panelWidth = config.width ?? 148;
-    const panelHeight = topOffset + visibleRows * ROW_HEIGHT + MENU_PADDING_Y;
-
-    const placed = this.clampPanelPos(config.pos, panelWidth, panelHeight);
-    this.panel!.setPosition(placed.x, placed.y);
-
-    const bg = addWindow(0, 0, panelWidth, panelHeight, false, false, 0, 0, WindowVariant.XTHIN);
-    bg.setInteractive(new Phaser.Geom.Rectangle(0, 0, panelWidth, panelHeight), Phaser.Geom.Rectangle.Contains);
-
-    let filteredItems = config.items.slice();
-    let scrollOffset = 0;
-    let cursorIndex = 0;
-    let dragStartY: number | null = null;
-    let dragAccum = 0;
-    let didDrag = false;
-
-    bg.on(
-      "pointerdown",
-      (pointer: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
-        event?.stopPropagation();
-        dragStartY = pointer.y;
-        dragAccum = 0;
-        didDrag = false;
-      },
-    );
-    bg.on("pointermove", (pointer: Phaser.Input.Pointer) => {
-      if (dragStartY === null || !pointer.isDown) {
-        return;
-      }
-      const dy = (dragStartY - pointer.y) / 6;
-      dragStartY = pointer.y;
-      dragAccum += dy;
-      if (Math.abs(dragAccum) >= DRAG_SCROLL_STEP) {
-        const steps = Math.trunc(dragAccum / DRAG_SCROLL_STEP);
-        dragAccum -= steps * DRAG_SCROLL_STEP;
-        didDrag = true;
-        setScroll(scrollOffset + steps);
-      }
-    });
-    bg.on("pointerup", () => {
-      dragStartY = null;
-    });
-    this.panel!.add(bg);
-
-    let curY = MENU_PADDING_Y;
-
-    if (hasHeader) {
-      if (config.onBack) {
-        const backText = addTextObject(MENU_PADDING_X, curY, "< Back", TextStyle.SUMMARY_BLUE);
-        bindTextTap(backText, () => {
-          globalScene.ui?.playSelect();
-          config.onBack!();
-        });
-        this.panel!.add(backText);
-      }
-      if (config.title) {
-        const titleX = config.onBack ? MENU_PADDING_X + 32 : MENU_PADDING_X;
-        const titleObj = addTextObject(titleX, curY, config.title, TextStyle.SUMMARY_GOLD);
-        this.panel!.add(titleObj);
-      }
-      const closeLabel = addTextObject(panelWidth - MENU_PADDING_X, curY, "X", TextStyle.SUMMARY_PINK).setOrigin(1, 0);
-      bindModTap(
-        closeLabel,
-        () => {
-          globalScene.ui?.playSelect();
-          this.close(false);
-        },
-        new Phaser.Geom.Rectangle(-24, -12, 80, 72),
-      );
-      this.panel!.add(closeLabel);
-      curY += HEADER_ROW_HEIGHT;
+    if (!config.items.length) {
+      return;
     }
-
-    if (useSearch) {
-      const searchW = panelWidth - MENU_PADDING_X * 2;
-      const searchBg = addWindow(MENU_PADDING_X, curY - 1, searchW, 13, false, false, 0, 0, WindowVariant.XTHIN);
-      const searchInput = addTextInputObject(
-        MENU_PADDING_X + 3,
-        curY - 2,
-        (searchW - 5) * 5.5,
-        90,
-        TextStyle.TOOLTIP_CONTENT,
-        {
-          type: "text",
-          placeholder: "Filter...",
-          maxLength: 24,
-        },
-      ).setOrigin(0);
-      this.activeInput = searchInput;
-      this.panel!.add([searchBg, searchInput]);
-
-      searchInput.on("textchange", () => {
-        const q = searchInput.text.trim().toLowerCase();
-        filteredItems = q
-          ? config.items.filter(it => {
-              const lbl = typeof it.label === "function" ? it.label() : it.label;
-              const key = (it.searchKey ?? lbl).toLowerCase();
-              return key.includes(q);
-            })
-          : config.items.slice();
-        scrollOffset = 0;
-        cursorIndex = 0;
-        renderRows();
+    const label = (item: InlineMenuItem) => typeof item.label === "function" ? item.label() : item.label;
+    const detail = (item: InlineMenuItem) =>
+      typeof item.rightText === "function" ? item.rightText() : item.rightText;
+    const searchable = config.searchable ?? config.items.length > 8;
+    const width = Math.max(config.width ?? 0, searchable ? 210 : 180);
+    const arrow = CONTROL_WIDTH;
+    const queryWidth = searchable ? 58 : 0;
+    const valueWidth = width - arrow * 4 - queryWidth;
+    this.begin(config.pos, width, arrow + queryWidth + valueWidth / 2);
+    let items = config.items;
+    let index = Math.max(0, items.findIndex(item => detail(item) === "*"));
+    const select = () => this.close(true);
+    const valueText = this.button(arrow + queryWidth, valueWidth, "", select, TextStyle.WINDOW);
+    const render = () => {
+      const item = items[index];
+      const suffix = item && detail(item);
+      const style = item && (typeof item.style === "function" ? item.style() : item.style);
+      valueText.setText(item ? [label(item), suffix].filter(Boolean).join(" ") : "—")
+        .setColor(getTextColor(style ?? TextStyle.WINDOW, false))
+        .setShadowColor(getTextColor(style ?? TextStyle.WINDOW, true))
+        .setScale(1 / 6);
+      if (valueText.displayWidth > valueWidth - FIELD_GAP) {
+        valueText.displayWidth = valueWidth - FIELD_GAP;
+      }
+    };
+    const cycle = (delta: number) => {
+      if (items.length) {
+        index = Phaser.Math.Wrap(index + delta, 0, items.length);
+        render();
+      }
+    };
+    this.step = cycle;
+    this.button(0, arrow, "<", () => cycle(-1));
+    this.button(width - arrow * 3, arrow, ">", () => cycle(1));
+    if (searchable) {
+      const input = this.field(arrow, queryWidth, config.title ?? "", "", 40);
+      (input.node as HTMLInputElement).placeholder = "…";
+      input.on("textchange", () => {
+        const query = input.text.trim().toLowerCase();
+        items = query
+          ? config.items.filter(item => (item.searchKey ?? label(item)).toLowerCase().includes(query))
+          : config.items;
+        index = Math.max(0, items.findIndex(item => label(item).toLowerCase() === query));
+        render();
       });
-
-      curY += SEARCH_ROW_HEIGHT;
     }
-
-    const cursorSprite = globalScene.add.image(MENU_PADDING_X + 3, curY + 5, "cursor").setScale(0.85);
-    this.panel!.add(cursorSprite);
-
-    const scrollBar = new ScrollBar(
-      panelWidth - 6,
-      curY,
-      3,
-      visibleRows * ROW_HEIGHT - 2,
-      visibleRows,
-    );
-    this.panel!.add(scrollBar);
-
-    const rowBgs: Phaser.GameObjects.Rectangle[] = [];
-    const rowLeftTexts: Phaser.GameObjects.Text[] = [];
-    const rowRightTexts: Phaser.GameObjects.Text[] = [];
-
-    const rightEdgeX = panelWidth - (config.items.length > visibleRows ? 10 : MENU_PADDING_X);
-
-    for (let r = 0; r < visibleRows; r++) {
-      const rowY = curY + r * ROW_HEIGHT;
-      const hitRect = globalScene.add
-        .rectangle(MENU_PADDING_X, rowY, panelWidth - MENU_PADDING_X * 2 - 4, ROW_HEIGHT, 0xffffff, 0.001)
-        .setOrigin(0)
-        .setInteractive();
-      const leftText = addTextObject(MENU_PADDING_X + 8, rowY, "", TextStyle.WINDOW);
-      const rightText = addTextObject(rightEdgeX, rowY, "", TextStyle.SETTINGS_VALUE).setOrigin(1, 0);
-
-      hitRect.on("pointerover", () => {
-        const idx = scrollOffset + r;
-        if (idx < filteredItems.length && cursorIndex !== r) {
-          cursorIndex = r;
-          updateCursor();
-        }
-      });
-      hitRect.on(
-        "pointerup",
-        (pointer: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
-          event?.stopPropagation();
-          if (didDrag) {
-            didDrag = false;
-            return;
-          }
-          const idx = scrollOffset + r;
-          const item = filteredItems[idx];
-          if (!item) {
-            return;
-          }
-          cursorIndex = r;
-          updateCursor();
-          activateItem(item, getScaledPointer(pointer));
-        },
-      );
-
-      rowBgs.push(hitRect);
-      rowLeftTexts.push(leftText);
-      rowRightTexts.push(rightText);
-      this.panel!.add([hitRect, leftText, rightText]);
-    }
-
-    const updateCursor = () => {
-      const valid = filteredItems.length > 0;
-      cursorSprite.setVisible(valid);
-      if (valid) {
-        cursorIndex = Phaser.Math.Clamp(cursorIndex, 0, Math.min(visibleRows, filteredItems.length) - 1);
-        cursorSprite.setY(curY + cursorIndex * ROW_HEIGHT + 5.5);
-      }
-    };
-
-    const setScroll = (nextOffset: number) => {
-      const maxOffset = Math.max(0, filteredItems.length - visibleRows);
-      const clamped = Phaser.Math.Clamp(nextOffset, 0, maxOffset);
-      if (clamped !== scrollOffset) {
-        scrollOffset = clamped;
-        renderRows();
-      }
-    };
-
-    const renderRows = () => {
-      scrollBar.setTotalRows(filteredItems.length);
-      scrollBar.setScrollCursor(scrollOffset);
-      scrollBar.setVisible(filteredItems.length > visibleRows);
-
-      for (let r = 0; r < visibleRows; r++) {
-        const item = filteredItems[scrollOffset + r];
-        if (!item) {
-          rowBgs[r].setVisible(false);
-          rowLeftTexts[r].setVisible(false);
-          rowRightTexts[r].setVisible(false);
-          continue;
-        }
-        rowBgs[r].setVisible(true);
-        const lbl = typeof item.label === "function" ? item.label() : item.label;
-        const rTxt = typeof item.rightText === "function" ? item.rightText() : (item.rightText ?? "");
-        const style = typeof item.style === "function" ? item.style() : (item.style ?? TextStyle.WINDOW);
-
-        rowLeftTexts[r]
-          .setText(lbl)
-          .setColor(getTextColor(style, false))
-          .setShadowColor(getTextColor(style, true))
-          .setVisible(true);
-        rowRightTexts[r].setText(rTxt).setVisible(rTxt.length > 0);
-      }
-      updateCursor();
-    };
-
-    const activateItem = (item: InlineMenuItem, triggerPos: InlinePoint) => {
-      globalScene.ui?.playSelect();
-      if (item.keepOpen) {
-        item.onSelect(triggerPos);
-        if (this.isOpen()) {
-          renderRows();
-        }
-      } else {
-        this.close(false);
-        item.onSelect(triggerPos);
-      }
-    };
-
-    renderRows();
-
-    this.wheelFn = deltaY => {
-      setScroll(scrollOffset + (deltaY > 0 ? 1 : -1));
-    };
-
-    this.keyHandler = button => {
-      switch (button) {
-        case Button.UP:
-          if (cursorIndex > 0) {
-            cursorIndex--;
-            updateCursor();
-            globalScene.ui?.playSelect();
-          } else if (scrollOffset > 0) {
-            setScroll(scrollOffset - 1);
-            globalScene.ui?.playSelect();
-          }
-          return true;
-        case Button.DOWN: {
-          const maxCursor = Math.min(visibleRows, filteredItems.length) - 1;
-          if (cursorIndex < maxCursor) {
-            cursorIndex++;
-            updateCursor();
-            globalScene.ui?.playSelect();
-          } else if (scrollOffset + visibleRows < filteredItems.length) {
-            setScroll(scrollOffset + 1);
-            globalScene.ui?.playSelect();
-          }
-          return true;
-        }
-        case Button.ACTION:
-        case Button.SUBMIT: {
-          const item = filteredItems[scrollOffset + cursorIndex];
-          if (item) {
-            activateItem(item, placed);
-          }
-          return true;
-        }
-        case Button.CANCEL:
-          globalScene.ui?.playSelect();
-          if (config.onBack) {
-            config.onBack();
-          } else {
-            this.close(false);
-          }
-          return true;
-      }
-      return true;
-    };
+    this.commitFn = () => items[index]?.onSelect(config.pos);
+    render();
   }
 }
 
@@ -955,14 +616,19 @@ export function setPokemonHp(pokemon: Pokemon, nextHp: number, onUpdated?: () =>
   const maxHp = pokemon.getMaxHp();
   const clamped = Phaser.Math.Clamp(Math.round(nextHp), 0, maxHp);
   const wasFainted = pokemon.hp <= 0 || pokemon.status?.effect === StatusEffect.FAINT;
-  pokemon.hp = clamped;
+  const fieldKnockout = clamped === 0 && pokemon.hp > 0 && pokemon.isOnField();
+  if (fieldKnockout) {
+    pokemon.damage(pokemon.hp, true, true);
+  } else {
+    pokemon.hp = clamped;
+  }
   if (clamped > 0 && wasFainted) {
     pokemon.resetStatus(true, false, false, false);
     if (pokemon.isOnField()) {
       pokemon.setVisible(true);
       pokemon.setAlpha(1);
     }
-  } else if (clamped === 0) {
+  } else if (clamped === 0 && !fieldKnockout) {
     pokemon.doSetStatus(StatusEffect.FAINT);
   }
   if (pokemon.isEnemy()) {
@@ -977,15 +643,86 @@ export function setPokemonHp(pokemon: Pokemon, nextHp: number, onUpdated?: () =>
   }
   pokemon.updateInfo(true);
   onUpdated?.();
+  if (fieldKnockout && pokemon.isFainted()) {
+    const phases = globalScene.phaseManager;
+    const current = phases.getCurrentPhase();
+    if (current?.is("CommandPhase")) {
+      if (!globalScene.getPlayerField(true).length || !globalScene.getEnemyField(true).length) {
+        phases.removeAllPhasesOfType("CommandPhase");
+        phases.removeAllPhasesOfType("EnemyCommandPhase");
+        phases.removeAllPhasesOfType("TurnStartPhase");
+        current.end();
+      } else if (current.getPokemon() === pokemon) {
+        current.end();
+      } else if (pokemon.isPlayer()) {
+        phases.tryRemovePhase("CommandPhase", phase => phase.getPokemon() === pokemon);
+      }
+    }
+  }
 }
 
-export function setPokemonLevel(pokemon: Pokemon, nextLevel: number, onUpdated?: () => void): void {
+export function openPokemonNameEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+  const rename = (value: string) => {
+    pokemon.nickname = value ? btoa(unescape(encodeURIComponent(value))) : undefined;
+    pokemon.updateInfo(true);
+    onUpdated?.();
+  };
+  inlineMod.openText({
+    pos,
+    title: pokemon.getNameToRender({ useIllusion: false }),
+    value: pokemon.getNameToRender({ useIllusion: false }),
+    maxLength: 18,
+    onReset: () => {
+      rename("");
+      return pokemon.getNameToRender({ useIllusion: false });
+    },
+    onChange: rename,
+  });
+}
+
+export function openPokemonExpEditor(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
+  const rate = pokemon.species.growthRate;
+  const atLevel = (level: number) => getLevelTotalExp(level, rate);
+  const floor = atLevel(pokemon.level);
+  const next = atLevel(Math.min(MAX_LEVEL, pokemon.level + 1));
+  inlineMod.openNumber({
+    pos,
+    title: i18next.t("pokemonSummary:expPoints"),
+    value: pokemon.exp,
+    min: atLevel(1),
+    max: Math.min(Number.MAX_SAFE_INTEGER, atLevel(MAX_LEVEL)),
+    steps: [
+      { label: "0%", setValue: floor },
+      { label: "50%", setValue: Math.floor((floor + next) / 2) },
+      { label: "99%", setValue: Math.max(floor, next - 1) },
+      { label: "+1 Lv", setValue: next },
+    ],
+    onChange: exp => {
+      let low = 1;
+      let high = MAX_LEVEL;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (atLevel(mid) <= exp) {
+          low = mid;
+        } else {
+          high = mid - 1;
+        }
+      }
+      setPokemonLevel(pokemon, low, onUpdated, exp);
+    },
+  });
+}
+
+export function setPokemonLevel(pokemon: Pokemon, nextLevel: number, onUpdated?: () => void, exp?: number): void {
   const clamped = Phaser.Math.Clamp(Math.round(nextLevel), 1, MAX_LEVEL);
   const oldMax = Math.max(1, pokemon.getMaxHp());
   const wasAlive = pokemon.hp > 0;
   const ratio = pokemon.hp / oldMax;
   pokemon.level = clamped;
-  pokemon.exp = getLevelTotalExp(clamped, pokemon.species.growthRate);
+  if (pokemon.isEnemy()) {
+    pokemon.getBattleInfo()?.setLevelDisplay(clamped);
+  }
+  pokemon.exp = exp ?? getLevelTotalExp(clamped, pokemon.species.growthRate);
   pokemon.calculateStats();
   const newMax = pokemon.getMaxHp();
   pokemon.hp = wasAlive ? Phaser.Math.Clamp(Math.round(ratio * newMax), 1, newMax) : 0;
@@ -1171,7 +908,6 @@ export function openPokemonIvEditor(
   stat: PermanentStat,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
   inlineMod.openNumber({
     pos,
@@ -1188,11 +924,7 @@ export function openPokemonIvEditor(
         label: "ALL31",
         action: () => {
           setAllPokemonIvs(pokemon, MAX_IV, onUpdated);
-          if (onBack) {
-            onBack();
-            return undefined;
-          }
-          return MAX_IV;
+          return undefined;
         },
       },
     ],
@@ -1204,26 +936,22 @@ export function openPokemonIvsMenu(
   pokemon: Pokemon,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
   inlineMod.openMenu({
     pos,
     title: "IVs",
     searchable: false,
     width: 142,
-    onBack,
     items: [
       {
         label: "Max All IVs",
         rightText: "31",
         style: TextStyle.SUMMARY_GOLD,
-        keepOpen: true,
         onSelect: () => setAllPokemonIvs(pokemon, MAX_IV, onUpdated),
       },
       {
         label: "Zero All IVs",
         rightText: "0",
-        keepOpen: true,
         onSelect: () => setAllPokemonIvs(pokemon, 0, onUpdated),
       },
       ...PERMANENT_STATS.map(stat => ({
@@ -1231,7 +959,7 @@ export function openPokemonIvsMenu(
         rightText: () => `${pokemon.ivs[stat]}/31`,
         style: () => (pokemon.ivs[stat] === MAX_IV ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
         onSelect: () =>
-          openPokemonIvEditor(pokemon, stat, pos, onUpdated, () => openPokemonIvsMenu(pokemon, pos, onUpdated, onBack)),
+          openPokemonIvEditor(pokemon, stat, pos, onUpdated),
       })),
     ],
   });
@@ -1242,39 +970,40 @@ export function openMovePicker(
   slotIndex: number,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
+  const moveset = globalScene.ui.mode === UiMode.FIGHT ? pokemon.getMoveset() : pokemon.moveset;
   const validMoves = allMoves.filter(m => m && m.id !== MoveId.NONE && m.name && !m.name.endsWith(" (N)"));
   const items: InlineMenuItem[] = [];
-  if (slotIndex < pokemon.moveset.length && pokemon.moveset.length > 1) {
+  if (slotIndex < moveset.length && moveset.length > 1) {
     items.push({
       label: "(Empty Slot)",
       style: TextStyle.SUMMARY_PINK,
       onSelect: () => {
-        pokemon.moveset.splice(slotIndex, 1);
+        moveset.splice(slotIndex, 1);
         onUpdated?.();
-        onBack?.();
       },
     });
   }
   for (const move of validMoves) {
     items.push({
       label: move.name,
-      rightText: `${move.pp}PP`,
+      rightText: moveset[slotIndex]?.moveId === move.id ? "*" : `${move.pp}PP`,
       searchKey: `${move.name} ${PokemonType[move.type] ?? ""}`,
       style: () =>
-        pokemon.moveset[slotIndex]?.moveId === move.id ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW,
+        moveset[slotIndex]?.moveId === move.id ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW,
       onSelect: () => {
-        const prevPpUp = pokemon.moveset[slotIndex]?.ppUp ?? 0;
+        if (moveset[slotIndex]?.moveId === move.id) {
+          return;
+        }
+        const prevPpUp = moveset[slotIndex]?.ppUp ?? 0;
         const pm = new PokemonMove(move.id, 0, prevPpUp);
-        if (slotIndex < pokemon.moveset.length) {
-          pokemon.moveset[slotIndex] = pm;
+        if (slotIndex < moveset.length) {
+          moveset[slotIndex] = pm;
         } else {
-          pokemon.moveset.push(pm);
+          moveset.push(pm);
         }
         pokemon.loadAssets(false);
         onUpdated?.();
-        onBack?.();
       },
     });
   }
@@ -1283,7 +1012,6 @@ export function openMovePicker(
     title: `Slot ${slotIndex + 1} Move`,
     searchable: true,
     width: 164,
-    onBack,
     items,
   });
 }
@@ -1294,7 +1022,8 @@ export function openMovePpEditor(
   pos: InlinePoint,
   onUpdated?: () => void,
 ): void {
-  const move = pokemon.moveset[slotIndex];
+  const moveset = globalScene.ui.mode === UiMode.FIGHT ? pokemon.getMoveset() : pokemon.moveset;
+  const move = moveset[slotIndex];
   if (!move) {
     return;
   }
@@ -1347,13 +1076,11 @@ export function openPokemonMovesMenu(
   pokemon: Pokemon,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
   const items: InlineMenuItem[] = [
     {
       label: "Restore All PP",
       style: TextStyle.SUMMARY_GREEN,
-      keepOpen: true,
       onSelect: () => {
         for (const m of pokemon.moveset) {
           m.ppUsed = 0;
@@ -1364,7 +1091,6 @@ export function openPokemonMovesMenu(
     {
       label: "Max PP Ups (+3)",
       style: TextStyle.SUMMARY_GOLD,
-      keepOpen: true,
       onSelect: () => {
         for (const m of pokemon.moveset) {
           m.ppUp = MAX_PP_UP;
@@ -1388,7 +1114,7 @@ export function openPokemonMovesMenu(
       onSelect: () => {
         const m = pokemon.moveset[i];
         if (!m) {
-          openMovePicker(pokemon, i, pos, onUpdated, () => openPokemonMovesMenu(pokemon, pos, onUpdated, onBack));
+          openMovePicker(pokemon, i, pos, onUpdated);
           return;
         }
         inlineMod.openMenu({
@@ -1396,14 +1122,10 @@ export function openPokemonMovesMenu(
           title: m.getName(),
           searchable: false,
           width: 150,
-          onBack: () => openPokemonMovesMenu(pokemon, pos, onUpdated, onBack),
           items: [
             {
               label: "Change Move...",
-              onSelect: () =>
-                openMovePicker(pokemon, i, pos, onUpdated, () =>
-                  openPokemonMovesMenu(pokemon, pos, onUpdated, onBack),
-                ),
+              onSelect: () => openMovePicker(pokemon, i, pos, onUpdated),
             },
             {
               label: "Edit PP / Max PP...",
@@ -1413,7 +1135,6 @@ export function openPokemonMovesMenu(
             {
               label: "Cycle PP Ups",
               rightText: () => `+${m.ppUp}`,
-              keepOpen: true,
               onSelect: () => {
                 m.maxPpOverride = undefined;
                 m.ppUp = (m.ppUp + 1) % (MAX_PP_UP + 1);
@@ -1432,8 +1153,34 @@ export function openPokemonMovesMenu(
     title: "Moves & PP",
     searchable: false,
     width: 162,
-    onBack,
     items,
+  });
+}
+
+export function openPokemonStageEditor(
+  pokemon: Pokemon,
+  stat: BattleStat,
+  pos: InlinePoint,
+  onUpdated?: () => void,
+): void {
+  inlineMod.openNumber({
+    pos,
+    title: i18next.t(getStatKey(stat)),
+    value: pokemon.getStatStage(stat),
+    min: MIN_STAGE,
+    max: MAX_STAGE,
+    steps: [
+      { label: "-6", setValue: MIN_STAGE },
+      { label: "-1", delta: -1 },
+      { label: "0", setValue: 0 },
+      { label: "+1", delta: 1 },
+      { label: "+6", setValue: MAX_STAGE },
+    ],
+    onChange: val => {
+      pokemon.setStatStage(stat, val);
+      pokemon.updateInfo(true);
+      onUpdated?.();
+    },
   });
 }
 
@@ -1441,25 +1188,16 @@ export function openPokemonStagesMenu(
   pokemon: Pokemon,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
-  const setStage = (stat: BattleStat, val: number) => {
-    pokemon.setStatStage(stat, val);
-    pokemon.updateInfo(true);
-    onUpdated?.();
-  };
-
   inlineMod.openMenu({
     pos,
     title: "Stat Stages",
     searchable: false,
     width: 146,
-    onBack,
     items: [
       {
         label: "Max All (+6)",
         style: TextStyle.SUMMARY_GOLD,
-        keepOpen: true,
         onSelect: () => {
           for (const s of BATTLE_STATS) {
             pokemon.setStatStage(s, MAX_STAGE);
@@ -1470,7 +1208,6 @@ export function openPokemonStagesMenu(
       },
       {
         label: "Reset All (0)",
-        keepOpen: true,
         onSelect: () => {
           for (const s of BATTLE_STATS) {
             pokemon.setStatStage(s, 0);
@@ -1489,22 +1226,7 @@ export function openPokemonStagesMenu(
           const st = pokemon.getStatStage(stat);
           return st > 0 ? TextStyle.SUMMARY_GOLD : st < 0 ? TextStyle.SUMMARY_PINK : TextStyle.WINDOW;
         },
-        onSelect: () =>
-          inlineMod.openNumber({
-            pos,
-            title: i18next.t(getStatKey(stat)),
-            value: pokemon.getStatStage(stat),
-            min: MIN_STAGE,
-            max: MAX_STAGE,
-            steps: [
-              { label: "-6", setValue: MIN_STAGE },
-              { label: "-1", delta: -1 },
-              { label: "0", setValue: 0 },
-              { label: "+1", delta: 1 },
-              { label: "+6", setValue: MAX_STAGE },
-            ],
-            onChange: val => setStage(stat, val),
-          }),
+        onSelect: () => openPokemonStageEditor(pokemon, stat, pos, onUpdated),
       })),
     ],
   });
@@ -1514,7 +1236,6 @@ export function openPokemonNaturePicker(
   pokemon: Pokemon,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
   const natures = getEnumValues(Nature);
   inlineMod.openMenu({
@@ -1522,7 +1243,6 @@ export function openPokemonNaturePicker(
     title: "Nature",
     searchable: true,
     width: 164,
-    onBack,
     items: natures.map(n => ({
       label: getNatureName(n, true, true, true),
       rightText: () => (pokemon.getNature() === n ? "*" : ""),
@@ -1539,7 +1259,6 @@ export function openPokemonNaturePicker(
         }
         pokemon.updateInfo(true);
         onUpdated?.();
-        onBack?.();
       },
     })),
   });
@@ -1550,7 +1269,6 @@ export function openPokemonAbilityPicker(
   passive: boolean,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
   const validAbilities = allAbilities.filter(a => a && a.id !== AbilityId.NONE && a.name && !a.name.endsWith(" (N)"));
   const items: InlineMenuItem[] = [];
@@ -1559,7 +1277,6 @@ export function openPokemonAbilityPicker(
     items.push({
       label: () => `Passive: ${pokemon.passive ? "Enabled" : "Disabled"}`,
       style: () => (pokemon.passive ? TextStyle.SUMMARY_GREEN : TextStyle.SUMMARY_PINK),
-      keepOpen: true,
       onSelect: () => {
         pokemon.passive = !pokemon.passive;
         if (pokemon.isPlayer() && globalScene.gameData) {
@@ -1581,7 +1298,6 @@ export function openPokemonAbilityPicker(
           pokemon.summonData.passiveAbility = AbilityId.NONE;
         }
         onUpdated?.();
-        onBack?.();
       },
     });
   } else {
@@ -1606,7 +1322,6 @@ export function openPokemonAbilityPicker(
             pokemon.summonData.ability = AbilityId.NONE;
           }
           onUpdated?.();
-          onBack?.();
         },
       });
     }
@@ -1640,7 +1355,6 @@ export function openPokemonAbilityPicker(
           }
         }
         onUpdated?.();
-        onBack?.();
       },
     });
   }
@@ -1650,7 +1364,6 @@ export function openPokemonAbilityPicker(
     title: passive ? "Passive Ability" : "Ability",
     searchable: true,
     width: 164,
-    onBack,
     items,
   });
 }
@@ -1659,23 +1372,23 @@ export function openPokemonTeraMenu(
   pokemon: Pokemon,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
-  if (globalScene.gameData && !Object.hasOwn(globalScene.gameData.achvUnlocks, achvs.TERASTALLIZE.id)) {
-    globalScene.gameData.achvUnlocks[achvs.TERASTALLIZE.id] = Date.now();
-  }
+  const unlockTera = () => {
+    if (globalScene.gameData && !Object.hasOwn(globalScene.gameData.achvUnlocks, achvs.TERASTALLIZE.id)) {
+      globalScene.gameData.achvUnlocks[achvs.TERASTALLIZE.id] = Date.now();
+    }
+  };
   inlineMod.openMenu({
     pos,
     title: "Tera",
     searchable: true,
     width: 148,
-    onBack,
     items: [
       {
         label: () => `Terastallized: ${pokemon.isTerastallized ? "ON" : "OFF"}`,
         style: () => (pokemon.isTerastallized ? TextStyle.SUMMARY_GOLD : TextStyle.SUMMARY_BLUE),
-        keepOpen: true,
         onSelect: () => {
+          unlockTera();
           pokemon.isTerastallized = !pokemon.isTerastallized;
           pokemon.updateRenderNodeData();
           onUpdated?.();
@@ -1689,10 +1402,10 @@ export function openPokemonTeraMenu(
           style: () => (pokemon.getTeraType() === t ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
           searchKey: `${typeName} ${PokemonType[t]}`,
           onSelect: () => {
+            unlockTera();
             pokemon.teraType = t;
             pokemon.updateRenderNodeData();
             onUpdated?.();
-            onBack?.();
           },
         };
       }),
@@ -1704,7 +1417,6 @@ export function openPokemonPokeballPicker(
   pokemon: Pokemon,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
   const balls = getEnumValues(PokeballType);
   inlineMod.openMenu({
@@ -1712,7 +1424,6 @@ export function openPokemonPokeballPicker(
     title: "Pokeball",
     searchable: false,
     width: 138,
-    onBack,
     items: balls.map(pb => ({
       label: getPokeballName(pb),
       rightText: () => (pokemon.pokeball === pb ? "*" : ""),
@@ -1720,7 +1431,6 @@ export function openPokemonPokeballPicker(
       onSelect: () => {
         pokemon.pokeball = pb;
         onUpdated?.();
-        onBack?.();
       },
     })),
   });
@@ -1730,7 +1440,6 @@ export function openPokemonSpeciesPicker(
   pokemon: Pokemon,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
   const allSpecies = speciesDataRegistry.getAllSpecies();
   inlineMod.openMenu({
@@ -1738,20 +1447,22 @@ export function openPokemonSpeciesPicker(
     title: "Species",
     searchable: true,
     width: 164,
-    onBack,
     items: allSpecies.map(sp => ({
       label: `#${sp.speciesId} ${sp.name}`,
       rightText: () => (pokemon.species.speciesId === sp.speciesId ? "*" : ""),
       style: () => (pokemon.species.speciesId === sp.speciesId ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
       searchKey: `${sp.speciesId} ${sp.name}`,
       onSelect: async () => {
+        if (pokemon.species.speciesId === sp.speciesId) {
+          return;
+        }
         pokemon.species = sp;
         pokemon.formIndex = 0;
         pokemon.abilityIndex = Math.min(pokemon.abilityIndex, Math.max(0, sp.getAbilityCount() - 1));
         pokemon.generateName();
         pokemon.exp = getLevelTotalExp(pokemon.level, sp.growthRate);
         pokemon.calculateStats();
-        pokemon.hp = Math.min(pokemon.getMaxHp(), Math.max(1, pokemon.hp));
+        pokemon.hp = Math.min(pokemon.getMaxHp(), pokemon.hp);
         pokemon.setScale(pokemon.getSpriteScale());
         await refreshPokemonVisuals(pokemon, onUpdated);
         globalScene.updateFieldScale?.();
@@ -1764,7 +1475,6 @@ export function openPokemonFormPicker(
   pokemon: Pokemon,
   pos: InlinePoint,
   onUpdated?: () => void,
-  onBack?: () => void,
 ): void {
   const forms = pokemon.species.forms;
   if (!forms || forms.length <= 1) {
@@ -1775,7 +1485,6 @@ export function openPokemonFormPicker(
     title: "Form",
     searchable: forms.length > 8,
     width: 156,
-    onBack,
     items: forms.map((f, idx) => {
       const formLabel = pokemon.species.getFormNameToDisplay(idx) || f.formName || f.formKey || `Form ${idx + 1}`;
       return {
@@ -1790,11 +1499,10 @@ export function openPokemonFormPicker(
           );
           pokemon.generateName();
           pokemon.calculateStats();
-          pokemon.hp = Math.min(pokemon.getMaxHp(), Math.max(1, pokemon.hp));
+          pokemon.hp = Math.min(pokemon.getMaxHp(), pokemon.hp);
           pokemon.setScale(pokemon.getSpriteScale());
           await refreshPokemonVisuals(pokemon, onUpdated);
           globalScene.updateFieldScale?.();
-          onBack?.();
         },
       };
     }),
@@ -1802,14 +1510,12 @@ export function openPokemonFormPicker(
 }
 
 export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdated?: () => void): void {
-  const reopen = () => openPokemonQuickMod(pokemon, pos, onUpdated);
 
   const items: InlineMenuItem[] = [
     {
       label: "Shiny",
       rightText: () => describeShinyState(pokemon.shiny, pokemon.variant),
       style: () => (pokemon.shiny ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-      keepOpen: true,
       onSelect: () => cyclePokemonShiny(pokemon, false, onUpdated),
     },
   ];
@@ -1819,7 +1525,6 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
       label: "Fusion Shiny",
       rightText: () => describeShinyState(pokemon.fusionShiny, pokemon.fusionVariant),
       style: () => (pokemon.fusionShiny ? TextStyle.SUMMARY_GOLD : TextStyle.WINDOW),
-      keepOpen: true,
       onSelect: () => cyclePokemonShiny(pokemon, true, onUpdated),
     });
   }
@@ -1838,49 +1543,47 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
     {
       label: "Status",
       rightText: () => (pokemon.status ? StatusEffect[pokemon.status.effect] : "NONE"),
-      keepOpen: true,
       onSelect: () => cyclePokemonStatus(pokemon, onUpdated),
     },
     {
       label: "Moves & PP",
       rightText: () => `${pokemon.moveset.length}/4 >`,
-      onSelect: () => openPokemonMovesMenu(pokemon, pos, onUpdated, reopen),
+      onSelect: () => openPokemonMovesMenu(pokemon, pos, onUpdated),
     },
     {
       label: "IVs",
       rightText: () => `${pokemon.ivs.reduce((a, b) => a + b, 0)}/186 >`,
-      onSelect: () => openPokemonIvsMenu(pokemon, pos, onUpdated, reopen),
+      onSelect: () => openPokemonIvsMenu(pokemon, pos, onUpdated),
     },
     {
       label: "Stat Stages",
       rightText: ">",
-      onSelect: () => openPokemonStagesMenu(pokemon, pos, onUpdated, reopen),
+      onSelect: () => openPokemonStagesMenu(pokemon, pos, onUpdated),
     },
     {
       label: "Ability",
       rightText: () => pokemon.getAbility(true).name,
-      onSelect: () => openPokemonAbilityPicker(pokemon, false, pos, onUpdated, reopen),
+      onSelect: () => openPokemonAbilityPicker(pokemon, false, pos, onUpdated),
     },
     {
       label: "Passive",
       rightText: () => (pokemon.hasPassive() ? pokemon.getPassiveAbility().name : "OFF"),
-      onSelect: () => openPokemonAbilityPicker(pokemon, true, pos, onUpdated, reopen),
+      onSelect: () => openPokemonAbilityPicker(pokemon, true, pos, onUpdated),
     },
     {
       label: "Nature",
       rightText: () => getNatureName(pokemon.getNature(), false, true, true),
-      onSelect: () => openPokemonNaturePicker(pokemon, pos, onUpdated, reopen),
+      onSelect: () => openPokemonNaturePicker(pokemon, pos, onUpdated),
     },
     {
       label: "Tera",
       rightText: () =>
         `${toTitleCase(i18next.t(getPokemonTypeLocaleKey(pokemon.getTeraType())))}${pokemon.isTerastallized ? "*" : ""}`,
-      onSelect: () => openPokemonTeraMenu(pokemon, pos, onUpdated, reopen),
+      onSelect: () => openPokemonTeraMenu(pokemon, pos, onUpdated),
     },
     {
       label: "Gender",
       rightText: () => Gender[pokemon.gender] ?? "NONE",
-      keepOpen: true,
       onSelect: () => cyclePokemonGender(pokemon, onUpdated),
     },
     {
@@ -1909,7 +1612,6 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
       label: "Pokerus",
       rightText: () => (pokemon.pokerus ? "ON" : "OFF"),
       style: () => (pokemon.pokerus ? TextStyle.SUMMARY_PINK : TextStyle.WINDOW),
-      keepOpen: true,
       onSelect: () => {
         pokemon.pokerus = !pokemon.pokerus;
         onUpdated?.();
@@ -1921,14 +1623,14 @@ export function openPokemonQuickMod(pokemon: Pokemon, pos: InlinePoint, onUpdate
     items.push({
       label: "Form",
       rightText: ">",
-      onSelect: () => openPokemonFormPicker(pokemon, pos, onUpdated, reopen),
+      onSelect: () => openPokemonFormPicker(pokemon, pos, onUpdated),
     });
   }
 
   items.push({
     label: "Species",
     rightText: () => pokemon.species.name,
-    onSelect: () => openPokemonSpeciesPicker(pokemon, pos, onUpdated, reopen),
+    onSelect: () => openPokemonSpeciesPicker(pokemon, pos, onUpdated),
   });
 
   if (pokemon.isPlayer() && globalScene.gameData) {
