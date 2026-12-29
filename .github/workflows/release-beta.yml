@@ -1,0 +1,136 @@
+name: Release Beta
+
+on:
+  push:
+    branches-ignore:
+      - game-data
+      - gh-pages
+    tags-ignore:
+      - "**"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-beta:
+    name: Build and Release Beta
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - uses: ./.github/actions/setup-deps
+
+      - name: Build beta distribution
+        run: pnpm build:beta
+        env:
+          NODE_ENV: beta
+          VITE_BYPASS_LOGIN: "1"
+
+      - name: Build Windows launcher
+        run: |
+          command -v go >/dev/null || export PATH="$(dirname "$(find /opt/hostedtoolcache/go -maxdepth 3 -name go -type f | head -n 1)"):$PATH"
+          mkdir -p "$RUNNER_TEMP/launcher"
+          cat << 'EOF' > "$RUNNER_TEMP/launcher/main.go"
+          package main
+
+          import (
+          	"fmt"
+          	"mime"
+          	"net"
+          	"net/http"
+          	"os"
+          	"os/exec"
+          	"path/filepath"
+          )
+
+          const DEFAULT_ADDR = "127.0.0.1:48721"
+          const FALLBACK_ADDR = "127.0.0.1:0"
+
+          func main() {
+          	exe, err := os.Executable()
+          	root := "."
+          	if err == nil {
+          		root = filepath.Dir(exe)
+          	}
+
+          	types := map[string]string{
+          		".js":          "text/javascript; charset=utf-8",
+          		".mjs":         "text/javascript; charset=utf-8",
+          		".css":         "text/css; charset=utf-8",
+          		".html":        "text/html; charset=utf-8",
+          		".json":        "application/json; charset=utf-8",
+          		".webmanifest": "application/manifest+json; charset=utf-8",
+          		".wasm":        "application/wasm",
+          		".svg":         "image/svg+xml",
+          		".png":         "image/png",
+          		".ico":         "image/x-icon",
+          		".ttf":         "font/ttf",
+          		".ogg":         "audio/ogg",
+          		".mp3":         "audio/mpeg",
+          		".wav":         "audio/wav",
+          	}
+          	for ext, typ := range types {
+          		_ = mime.AddExtensionType(ext, typ)
+          	}
+
+          	ln, err := net.Listen("tcp", DEFAULT_ADDR)
+          	if err != nil {
+          		ln, err = net.Listen("tcp", FALLBACK_ADDR)
+          		if err != nil {
+          			fmt.Fprintln(os.Stderr, err)
+          			os.Exit(1)
+          		}
+          	}
+
+          	url := "http://" + ln.Addr().String()
+          	fmt.Println("PokeRogue running at " + url)
+          	fmt.Println("Close this window to stop")
+          	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+
+          	fs := http.FileServer(http.Dir(root))
+          	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+          		w.Header().Set("Cache-Control", "no-cache")
+          		fs.ServeHTTP(w, r)
+          	})
+
+          	if err := http.Serve(ln, handler); err != nil {
+          		fmt.Fprintln(os.Stderr, err)
+          		os.Exit(1)
+          	}
+          }
+          EOF
+          cd "$RUNNER_TEMP/launcher"
+          go mod init pokerogue-launcher
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/dist/pokerogue.exe" main.go
+
+      - name: Package distribution archive
+        run: |
+          (cd dist && zip -1 -r -q "$GITHUB_WORKSPACE/pokerogue-beta.zip" .)
+
+      - name: Publish GitHub Release
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          SHORT_SHA=${GITHUB_SHA::7}
+          TAG="v${VERSION}-beta.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          TITLE="Beta v${VERSION} (${SHORT_SHA})"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" pokerogue-beta.zip --clobber
+          else
+            gh release create "$TAG" pokerogue-beta.zip \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --generate-notes \
+              --latest
+          fi
