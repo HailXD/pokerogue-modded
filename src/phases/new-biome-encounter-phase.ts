@@ -22,8 +22,14 @@ export class NewBiomeEncounterPhase extends EncounterPhase {
 
     const enemyField = globalScene.getEnemyField();
     const moveTargets: any[] = [globalScene.arenaEnemy, enemyField];
+    if (globalScene.currentBattle.trainer) {
+      moveTargets.push(globalScene.currentBattle.trainer);
+    }
     const mysteryEncounter = globalScene.currentBattle?.mysteryEncounter?.introVisuals;
-    if (mysteryEncounter) {
+    if (mysteryEncounter?.enterFromRight) {
+      mysteryEncounter.x += 500;
+      globalScene.tweens.add({ targets: mysteryEncounter, x: "-=200", duration: 2000 });
+    } else if (mysteryEncounter) {
       moveTargets.push(mysteryEncounter);
     }
 

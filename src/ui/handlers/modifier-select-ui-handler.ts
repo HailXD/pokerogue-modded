@@ -54,6 +54,10 @@ export class ModifierSelectUiHandler extends AwaitableUiHandler {
 
   private cursorObj: Phaser.GameObjects.Image | null;
 
+  public get canEditBattle(): boolean {
+    return this.player && this.awaitingActionInput && !this.tutorialActive;
+  }
+
   setup() {
     const ui = this.getUi();
 

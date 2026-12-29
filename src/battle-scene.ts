@@ -1453,9 +1453,10 @@ export class BattleScene extends SceneBase {
    *   Should be omitted if not loading an existing save file.
    * @returns The newly created `Battle` instance.
    */
-  public newBattle(fromSession?: SessionSaveData): Battle {
+  public newBattle(fromSession?: SessionSaveData, targetWave?: number): Battle {
     const props = this.getNewBattleProps(fromSession);
-    const { waveIndex, mysteryEncounterType } = props;
+    const { mysteryEncounterType } = props;
+    const waveIndex = targetWave ?? props.waveIndex;
     const resolved: NewBattleInitialProps = { waveIndex, mysteryEncounterType };
 
     // TODO: This _should_ be safe to move elsewhere but idk
@@ -1481,8 +1482,8 @@ export class BattleScene extends SceneBase {
     const lastBattle: Battle | null = this.currentBattle;
     const maxExpLevel = this.getMaxExpLevel();
 
-    this.lastEnemyTrainer = lastBattle?.trainer ?? null;
-    this.lastMysteryEncounter = lastBattle?.mysteryEncounter;
+    this.lastEnemyTrainer = targetWave === undefined ? (lastBattle?.trainer ?? null) : null;
+    this.lastMysteryEncounter = targetWave === undefined ? lastBattle?.mysteryEncounter : undefined;
 
     // TODO: Is this even needed?
     if (lastBattle?.double && !resolved.double) {
@@ -1504,7 +1505,7 @@ export class BattleScene extends SceneBase {
     this.currentBattle.incrementTurn();
 
     if (!fromSession?.waveIndex && lastBattle) {
-      this.doPostBattleCleanup(lastBattle, maxExpLevel);
+      this.doPostBattleCleanup(lastBattle, maxExpLevel, targetWave !== undefined);
     }
     return this.currentBattle;
   }
@@ -1731,8 +1732,8 @@ export class BattleScene extends SceneBase {
   }
 
   // TODO: Split this up and move it to a "post battle phase"
-  private doPostBattleCleanup(lastBattle: Battle, maxExpLevel: number): void {
-    const isNewBiome = this.isNewBiome(lastBattle);
+  private doPostBattleCleanup(lastBattle: Battle, maxExpLevel: number, jumped: boolean): void {
+    const isNewBiome = jumped || this.isNewBiome(lastBattle);
     /** Whether to reset and recall pokemon */
     const resetArenaState =
       isNewBiome
@@ -1743,7 +1744,13 @@ export class BattleScene extends SceneBase {
       enemyPokemon.destroy();
     }
 
-    this.trySpreadPokerus();
+    if (jumped) {
+      this.arena.init();
+      this.updateBiomeWaveText();
+      assetManager.sweep();
+    } else {
+      this.trySpreadPokerus();
+    }
     if (!isNewBiome && this.currentBattle.waveIndex % 10 === 5) {
       this.arena.updatePoolsForTimeOfDay();
     }

@@ -22,13 +22,13 @@ import type { ValidStatusEffect } from "#enums/status-effect";
 import { StatusEffect } from "#enums/status-effect";
 import { TextStyle } from "#enums/text-style";
 import { UiMode } from "#enums/ui-mode";
-import { getBiomeKey } from "#field/arena";
 import type { EnemyPokemon, Pokemon } from "#field/pokemon";
 import { PokemonMove } from "#moves/pokemon-move";
 import type { Variant } from "#sprites/variant";
 import { achvs } from "#system/achv";
 import type { StarterSpeciesId } from "#types/starter-species-id";
 import type { EnemyBattleInfo } from "#ui/enemy-battle-info";
+import type { ModifierSelectUiHandler } from "#ui/modifier-select-ui-handler";
 import { addTextInputObject, addTextObject, getTextColor } from "#ui/text";
 import { addWindow, WindowVariant } from "#ui/ui-theme";
 import { getBiomeName, getShinyDescriptor } from "#utils/common";
@@ -48,6 +48,9 @@ const NAME_WIDTH = 110;
 const FIELD_GAP = 2;
 const MAX_IV = 31;
 const MAX_LEVEL = 100000;
+const CLASSIC_LAST_WAVE = 200;
+const DAILY_LAST_WAVE = 50;
+const ENDLESS_LAST_WAVE = 5850;
 const MAX_STAGE = 6;
 const MIN_STAGE = -6;
 const MAX_PP_UP = 3;
@@ -776,24 +779,63 @@ export function cyclePokemonGender(pokemon: Pokemon, onUpdated?: () => void): vo
   refreshPokemonVisuals(pokemon, onUpdated);
 }
 
-export async function switchBattleBiome(nextBiome: BiomeId, onUpdated?: () => void): Promise<void> {
-  if (!globalScene.arena || globalScene.arena.biomeId === nextBiome) {
+let loadingDestination = false;
+
+function canEditBattle(): boolean {
+  const { ui, phaseManager } = globalScene;
+  const phase = phaseManager.getCurrentPhase();
+  if (phase?.is("CommandPhase")) {
+    return ui.mode === UiMode.COMMAND || ui.mode === UiMode.FIGHT;
+  }
+  return (
+    phase?.is("SelectModifierPhase")
+    && ui.mode === UiMode.MODIFIER_SELECT
+    && ui.getHandler<ModifierSelectUiHandler>().canEditBattle
+  );
+}
+
+async function jumpToBattle(waveIndex: number, biome: BiomeId, onUpdated?: () => void): Promise<void> {
+  const { currentBattle, phaseManager, ui } = globalScene;
+  const phase = phaseManager.getCurrentPhase();
+  if (loadingDestination || !canEditBattle()) {
+    ui.playError();
     return;
   }
-  await globalScene.loadBiomeAssets(nextBiome);
-  const faints = globalScene.arena.playerFaints;
-  globalScene.newArena(nextBiome, faints);
-  const biomeKey = getBiomeKey(nextBiome);
-  globalScene.arenaBg.setTexture(`${biomeKey}_bg`);
-  globalScene.arenaBgTransition.setVisible(false);
-  globalScene.arenaPlayerTransition.setVisible(false);
-  globalScene.arena.init();
-  globalScene.playBgm();
-  globalScene.updateBiomeWaveText();
+
+  loadingDestination = true;
+  try {
+    await globalScene.loadBiomeAssets(biome);
+  } catch {
+    ui.playError();
+    return;
+  } finally {
+    loadingDestination = false;
+  }
+
+  if (currentBattle !== globalScene.currentBattle || phase !== phaseManager.getCurrentPhase() || !canEditBattle()) {
+    return;
+  }
+
+  globalScene.disableMenu = true;
+  ui.clearText();
+  await ui.setMode(UiMode.MESSAGE);
+  phaseManager.clearAllPhases();
+  phaseManager.pushNew("NewBattlePhase", { waveIndex, biome });
+  phase.end();
   onUpdated?.();
 }
 
+export async function switchBattleBiome(nextBiome: BiomeId, onUpdated?: () => void): Promise<void> {
+  if (globalScene.currentBattle && globalScene.arena && globalScene.arena.biomeId !== nextBiome) {
+    await jumpToBattle(globalScene.currentBattle.waveIndex, nextBiome, onUpdated);
+  }
+}
+
 export function openBiomePicker(pos: InlinePoint, onUpdated?: () => void): void {
+  if (loadingDestination || !canEditBattle()) {
+    globalScene.ui.playError();
+    return;
+  }
   const biomeValues = getEnumValues(BiomeId).filter(b => allBiomes.has(b));
   inlineMod.openMenu({
     pos,
@@ -812,15 +854,18 @@ export function openBiomePicker(pos: InlinePoint, onUpdated?: () => void): void 
 }
 
 export function openWaveEditor(pos: InlinePoint, onUpdated?: () => void): void {
-  if (!globalScene.currentBattle) {
+  if (loadingDestination || !canEditBattle()) {
+    globalScene.ui.playError();
     return;
   }
+  const { gameMode } = globalScene;
+  const max = gameMode.isEndless ? ENDLESS_LAST_WAVE : gameMode.isDaily ? DAILY_LAST_WAVE : CLASSIC_LAST_WAVE;
   inlineMod.openNumber({
     pos,
     title: "Wave",
     value: globalScene.currentBattle.waveIndex,
     min: 1,
-    max: MAX_LEVEL,
+    max,
     steps: [
       { label: "-10", delta: -10 },
       { label: "-1", delta: -1 },
@@ -834,10 +879,12 @@ export function openWaveEditor(pos: InlinePoint, onUpdated?: () => void): void {
         },
       },
     ],
-    onChange: val => {
-      globalScene.currentBattle.waveIndex = val;
-      globalScene.updateBiomeWaveText();
-      onUpdated?.();
+    onChange: waveIndex => {
+      const endBiome =
+        (gameMode.isClassic && waveIndex > CLASSIC_LAST_WAVE - 10)
+        || (gameMode.isDaily && gameMode.isWaveFinal(waveIndex))
+        || (gameMode.hasShortBiomes && waveIndex % 50 === 0);
+      jumpToBattle(waveIndex, endBiome ? BiomeId.END : globalScene.arena.biomeId, onUpdated);
     },
   });
 }
