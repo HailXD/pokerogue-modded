@@ -58,6 +58,7 @@ export const sharedConfig: UserConfigFnPromise = async ({ mode }) => {
     },
     resolve: {
       tsconfigPaths: true,
+      dedupe: ["phaser"],
     },
     plugins: [] as PluginOption[],
   } satisfies UserConfig;
